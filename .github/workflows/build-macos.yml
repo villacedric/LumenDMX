@@ -1,0 +1,96 @@
+name: Build macOS App (.dmg)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build LumenDMX.app (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            label: AppleSilicon-arm64
+            experimental: false
+          - runner: macos-15-intel
+            label: Intel-x86_64
+            experimental: true
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Generate bundled demo video
+        run: |
+          if [ ! -f test_visuals.mp4 ]; then
+            python3 scripts/generate_test_video.py --output test_visuals.mp4 --duration 10 --fps 30
+          fi
+
+      - name: Build macOS .icns app icon
+        run: |
+          mkdir -p LumenDMX.iconset
+          SRC="assets/lumen_dmx_icon.png"
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz "$SRC" --out "LumenDMX.iconset/icon_${sz}x${sz}.png" >/dev/null
+            dbl=$((sz * 2))
+            sips -z $dbl $dbl "$SRC" --out "LumenDMX.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns LumenDMX.iconset -o assets/LumenDMX.icns
+          rm -rf LumenDMX.iconset
+
+      - name: Run unit tests
+        run: python3 -m pytest -v
+
+      - name: Package LumenDMX.app with PyInstaller
+        run: pyinstaller --noconfirm --clean LumenDMX.spec
+
+      - name: Ad-hoc sign app bundle
+        run: codesign --force --deep --sign - dist/LumenDMX.app
+
+      - name: Create drag-to-Applications DMG
+        run: |
+          mkdir -p dmg_stage
+          cp -R dist/LumenDMX.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "LumenDMX" \
+            -srcfolder dmg_stage \
+            -ov -format UDZO \
+            "LumenDMX-${{ matrix.label }}.dmg"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumenDMX-${{ matrix.label }}
+          path: LumenDMX-${{ matrix.label }}.dmg
+
+      - name: Publish DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.1.0
+          FILE: LumenDMX-${{ matrix.label }}.dmg
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "LumenDMX $TAG" \
+              --notes "Download the .dmg for your MacBook, open it, drag **LumenDMX** into **Applications**, and Right-Click → Open the first time." \
+              --latest || true
+          fi
+          gh release upload "$TAG" "$FILE" --clobber

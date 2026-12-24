@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+build/
+dist/
+*.dmg
+*.spec.bak
+.DS_Store
+LumenDMX.iconset/
+assets/LumenDMX.icns
