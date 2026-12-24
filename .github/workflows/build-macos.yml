@@ -68,13 +68,25 @@ jobs:
 
       - name: Create drag-to-Applications DMG
         run: |
+          rm -rf dmg_stage
           mkdir -p dmg_stage
-          cp -R dist/LumenDMX.app dmg_stage/
+          ditto dist/LumenDMX.app dmg_stage/LumenDMX.app
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "LumenDMX" \
-            -srcfolder dmg_stage \
-            -ov -format UDZO \
-            "LumenDMX-${{ matrix.label }}.dmg"
+          for attempt in 1 2 3 4 5; do
+            echo "hdiutil attempt $attempt..."
+            if hdiutil create -volname "LumenDMX" \
+              -srcfolder dmg_stage \
+              -ov -format UDZO \
+              -fs HFS+ \
+              "LumenDMX-${{ matrix.label }}.dmg"; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "hdiutil create failed after 5 attempts"
+              exit 1
+            fi
+            sleep 6
+          done
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
