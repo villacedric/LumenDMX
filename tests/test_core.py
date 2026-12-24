@@ -281,3 +281,73 @@ def test_mock_backend_contract() -> None:
     assert mock.last_frame[:3] == b"\x01\x02\x03"
     mock.disconnect()
     assert not mock.connected
+
+
+def test_slide_renderer_crossfade_and_persistence(tmp_path: Path) -> None:
+    from lumen_dmx.slides import (
+        Slide,
+        SlideRenderer,
+        blend_crossfade,
+        default_slides,
+        render_slide_thumbnail,
+    )
+
+    renderer = SlideRenderer()
+    try:
+        for kind in ("gradient", "plasma", "pulse", "solid"):
+            s = Slide(id=f"s_{kind}", title=kind, kind=kind, color_a="#ff0055", color_b="#00aaff", text="TEST")
+            frame = renderer.render_slide(s, t_s=0.5, width=160, height=90)
+            assert frame.shape == (90, 160, 3)
+            assert frame.dtype == np.uint8
+
+        a = np.zeros((90, 160, 3), dtype=np.uint8)
+        b = np.full((90, 160, 3), 200, dtype=np.uint8)
+        mid = blend_crossfade(a, b, 0.5)
+        assert 95 <= int(mid.mean()) <= 105
+
+        thumb = render_slide_thumbnail(default_slides()[0])
+        assert thumb.shape == (90, 160, 3)
+    finally:
+        renderer.close()
+
+    # JSON round-trip preserves slides and sequence options
+    proj = default_project()
+    proj.slides[0].title = "Opening Look"
+    proj.slides[0].color_a = "#ff5500"
+    proj.auto_advance = False
+    path = tmp_path / "slides_preset.json"
+    proj.save_json(path)
+    loaded = ProjectConfig.load_json(path)
+    assert loaded.source_mode == "slides"
+    assert loaded.auto_advance is False
+    assert loaded.slides[0].title == "Opening Look"
+    assert loaded.slides[0].color_a == "#ff5500"
+
+
+def test_engine_slide_deck_sequencing() -> None:
+    proj = default_project()
+    proj.slides[0].duration_s = 0.25
+    proj.slides[1].duration_s = 5.0
+    proj.slides[0].transition_ms = 50.0
+    proj.slides[1].transition_ms = 50.0
+    proj.auto_advance = True
+    engine = LightingEngine(proj)
+    engine.start()
+    try:
+        time.sleep(0.15)
+        snap0 = engine.get_snapshot()
+        assert snap0.source_mode == "slides"
+        assert snap0.preview_rgb is not None
+        assert any(v > 0 for v in snap0.dmx_frame)
+
+        # Wait for auto-advance from slide 0 -> slide 1
+        time.sleep(0.35)
+        snap1 = engine.get_snapshot()
+        assert snap1.active_slide_index == 1
+
+        # Manual jump works immediately
+        engine.go_to_slide(3)
+        time.sleep(0.1)
+        assert engine.get_snapshot().active_slide_index == 3
+    finally:
+        engine.stop()

@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStatusBar,
     QTabWidget,
@@ -27,6 +29,7 @@ from ..paths import app_data_dir, presets_dir, resource_path
 from .fixtures_tab import FixturesTab
 from .output_tab import OutputTab
 from .simple_desk_tab import SimpleDeskTab
+from .slides_tab import SlidesTab
 from .video_tab import VideoTab
 
 
@@ -140,10 +143,6 @@ class MainWindow(QMainWindow):
 
         if initial_video:
             self._load_video_path(initial_video)
-        else:
-            bundled_demo = resource_path("test_visuals.mp4")
-            if bundled_demo.exists():
-                self._load_video_path(str(bundled_demo))
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -198,6 +197,11 @@ class MainWindow(QMainWindow):
 
         # ---- Tabbed Lighting Console Workspace ----
         self.tabs = QTabWidget()
+        self.slides_tab = SlidesTab(
+            self._project.slides,
+            auto_advance=self._project.auto_advance,
+            sequence_loop=self._project.sequence_loop,
+        )
         self.video_tab = VideoTab(self._project.zones, self._project.look)
         self.fixtures_tab = FixturesTab(self._project.fixtures, self._project.zones)
         self.output_tab = OutputTab(self._project.output)
@@ -205,7 +209,8 @@ class MainWindow(QMainWindow):
             self._project.fixtures, self._project.manual_overrides
         )
 
-        self.tabs.addTab(self.video_tab, "Video && Analyzer")
+        self.tabs.addTab(self.slides_tab, "Slides && Deck")
+        self.tabs.addTab(self.video_tab, "Analyzer && Zones")
         self.tabs.addTab(self.fixtures_tab, "Fixtures / Patch")
         self.tabs.addTab(self.output_tab, "Output / USB-DMX")
         self.tabs.addTab(self.simple_desk_tab, "Simple Desk")
@@ -214,7 +219,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         status = QStatusBar()
-        status.showMessage("Ready — Load a video or click 'Demo Video' to begin translating visuals to DMX.")
+        status.showMessage("Ready — Click any slide to fire it live, edit colors/text on the right, or press ← / → to step cues.")
         self.setStatusBar(status)
 
     def _wire_signals(self) -> None:
@@ -224,7 +229,17 @@ class MainWindow(QMainWindow):
         self._btn_quick_play.clicked.connect(self._on_play_toggled)
         self._btn_blackout.toggled.connect(self._set_blackout)
 
-        # Video tab
+        # Slides tab
+        self.slides_tab.slidesChanged.connect(self._on_slides_changed)
+        self.slides_tab.slideTriggered.connect(self._on_slide_triggered)
+        self.slides_tab.prevRequested.connect(self._on_prev_slide)
+        self.slides_tab.nextRequested.connect(self._on_next_slide)
+        self.slides_tab.playToggled.connect(self._on_play_toggled)
+        self.slides_tab.autoAdvanceChanged.connect(self._on_auto_advance_changed)
+        self.slides_tab.loopChanged.connect(self._on_seq_loop_changed)
+        self.slides_tab.useSlidesModeRequested.connect(self._on_use_slides_mode)
+
+        # Video / Analyzer tab
         self.video_tab.openVideoRequested.connect(self._open_video_dialog)
         self.video_tab.videoDropped.connect(self._load_video_path)
         self.video_tab.generateDemoRequested.connect(self._generate_and_load_demo)
@@ -248,17 +263,62 @@ class MainWindow(QMainWindow):
         self.simple_desk_tab.clearOverridesRequested.connect(self._on_clear_overrides)
         self.simple_desk_tab.blackoutToggled.connect(self._set_blackout)
 
+    def _is_typing(self) -> bool:
+        focus = self.focusWidget()
+        return isinstance(focus, (QLineEdit, QPlainTextEdit))
+
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(
             lambda: self._btn_blackout.toggle()
         )
         QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(
-            self._on_play_toggled
+            lambda: None if self._is_typing() else self._on_play_toggled()
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_Right), self).activated.connect(
+            lambda: None if self._is_typing() else self._on_next_slide()
+        )
+        QShortcut(QKeySequence(Qt.Key.Key_Left), self).activated.connect(
+            lambda: None if self._is_typing() else self._on_prev_slide()
         )
 
     # ------------------------------------------------------------------
     # Slots
     # ------------------------------------------------------------------
+
+    # ---- ProPresenter Slide Deck Slots ----
+
+    def _on_slides_changed(self, slides: list) -> None:
+        self._project.slides = slides
+        self._engine.update_slides(slides)
+
+    def _on_slide_triggered(self, index: int) -> None:
+        self._audio.pause()
+        self._project.source_mode = "slides"
+        self._engine.go_to_slide(index, trigger_transition=True)
+
+    def _on_prev_slide(self) -> None:
+        if self._project.source_mode != "slides":
+            self._on_use_slides_mode()
+        self._engine.prev_slide()
+
+    def _on_next_slide(self) -> None:
+        if self._project.source_mode != "slides":
+            self._on_use_slides_mode()
+        self._engine.next_slide()
+
+    def _on_auto_advance_changed(self, enabled: bool) -> None:
+        self._project.auto_advance = enabled
+        self._engine.set_auto_advance(enabled)
+
+    def _on_seq_loop_changed(self, loop: bool) -> None:
+        self._project.sequence_loop = loop
+        self._engine.set_sequence_loop(loop)
+
+    def _on_use_slides_mode(self) -> None:
+        self._audio.pause()
+        self._project.source_mode = "slides"
+        self._engine.set_source_mode("slides")
+        self.statusBar().showMessage("Live source switched to Slide Deck.")
 
     def _open_video_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -273,11 +333,12 @@ class MainWindow(QMainWindow):
     def _load_video_path(self, path: str) -> None:
         ok, err = self._engine.load_video(path)
         if ok:
+            self._project.source_mode = "video_file"
             self._project.video_path = path
             self._audio.load(path)
             self._audio.set_muted(self._project.muted)
             self._audio.set_speed(self._project.playback_speed)
-            self.statusBar().showMessage(f"Loaded video: {Path(path).name}")
+            self.statusBar().showMessage(f"Loaded video file: {Path(path).name}")
         else:
             self.statusBar().showMessage(err)
 
@@ -297,10 +358,11 @@ class MainWindow(QMainWindow):
 
     def _on_play_toggled(self) -> None:
         playing = self._engine.toggle_play()
-        if playing:
-            self._audio.play()
-        else:
-            self._audio.pause()
+        if self._project.source_mode == "video_file":
+            if playing:
+                self._audio.play()
+            else:
+                self._audio.pause()
 
     def _on_seek(self, frame_idx: int) -> None:
         self._engine.seek_frame(frame_idx)
@@ -372,6 +434,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _collect_project(self) -> ProjectConfig:
+        self._project.slides = self.slides_tab.current_slides()
         self._project.zones = self.video_tab.current_zones()
         self._project.look = self.video_tab.current_look()
         self._project.fixtures = self.fixtures_tab.current_fixtures()
@@ -411,6 +474,7 @@ class MainWindow(QMainWindow):
             return
 
         self._project = cfg
+        self.slides_tab.apply_config(cfg.slides, cfg.auto_advance, cfg.sequence_loop)
         self.video_tab.apply_config(cfg.zones, cfg.look, cfg.loop, cfg.playback_speed, cfg.muted)
         self.fixtures_tab.set_zones(cfg.zones)
         self.fixtures_tab.apply_fixtures(cfg.fixtures)
@@ -419,7 +483,7 @@ class MainWindow(QMainWindow):
         self.simple_desk_tab.apply_overrides(cfg.manual_overrides)
         self._engine.apply_project(cfg)
 
-        if cfg.video_path:
+        if cfg.source_mode == "video_file" and cfg.video_path:
             if Path(cfg.video_path).exists():
                 self._load_video_path(cfg.video_path)
             else:
@@ -438,16 +502,18 @@ class MainWindow(QMainWindow):
             self._last_loop_event = snap.looped_event
             self._audio.seek_ms(0)
 
+        self.slides_tab.update_snapshot(snap)
         self.video_tab.update_snapshot(snap)
         self.output_tab.update_snapshot(snap)
         self.simple_desk_tab.update_snapshot(snap)
 
         # Update top console status pill
+        src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
         if snap.blackout:
             self._status_pill.setText("BLACKOUT")
             self._set_pill_state("error")
         elif snap.backend_connected:
-            self._status_pill.setText(f"{snap.backend_id.upper()} LIVE")
+            self._status_pill.setText(f"{src_tag} · {snap.backend_id.upper()}")
             self._set_pill_state("ok")
         elif snap.error_message:
             self._status_pill.setText(f"{snap.backend_id.upper()} ERROR")

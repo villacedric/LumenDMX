@@ -536,14 +536,26 @@ class VideoTab(QWidget):
         else:
             self._err_banner.setVisible(False)
 
-        if not self._scrubbing:
-            max_f = max(0, snap.frame_count - 1)
+        if snap.source_mode == "slides":
+            self._scrub.setEnabled(False)
             self._scrub.blockSignals(True)
-            self._scrub.setRange(0, max_f)
-            self._scrub.setValue(min(max_f, snap.position_frame))
+            self._scrub.setRange(0, max(1, int(snap.slide_duration_s * 10)))
+            self._scrub.setValue(int(snap.slide_elapsed_s * 10))
             self._scrub.blockSignals(False)
+            self._time_lbl.setText(f"SLIDE {snap.active_slide_index + 1}/{max(1, snap.slide_count)}")
+            self._fps_lbl.setText(
+                f"SLIDES {snap.video_fps:4.1f} | ANA {snap.analysis_fps:4.1f} | OUT {snap.output_fps:4.1f} FPS"
+            )
+        else:
+            self._scrub.setEnabled(True)
+            if not self._scrubbing:
+                max_f = max(0, snap.frame_count - 1)
+                self._scrub.blockSignals(True)
+                self._scrub.setRange(0, max_f)
+                self._scrub.setValue(min(max_f, snap.position_frame))
+                self._scrub.blockSignals(False)
 
-        self._time_lbl.setText(f"{_fmt_time(snap.position_s)} / {_fmt_time(snap.duration_s)}")
-        self._fps_lbl.setText(
-            f"VID {snap.video_fps:4.1f} | ANA {snap.analysis_fps:4.1f} | OUT {snap.output_fps:4.1f} FPS"
-        )
+            self._time_lbl.setText(f"{_fmt_time(snap.position_s)} / {_fmt_time(snap.duration_s)}")
+            self._fps_lbl.setText(
+                f"VID {snap.video_fps:4.1f} | ANA {snap.analysis_fps:4.1f} | OUT {snap.output_fps:4.1f} FPS"
+            )

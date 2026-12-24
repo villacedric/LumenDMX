@@ -1,20 +1,23 @@
-"""Real-time threaded playback, analysis, mapping, and DMX output engine.
+"""Real-time threaded playback, slide rendering, analysis, mapping, and DMX output engine.
 
 Threading Model:
 ----------------
 A single dedicated daemon thread (`LightingEngine._loop`) runs at `output.refresh_hz`
 (default 35 Hz, well inside DMX512's 44 Hz maximum universe refresh rate):
 
-  1. Snapshots shared config (fixtures, zones, look settings, overrides, blackout)
+  1. Snapshots shared config (slides, zones, fixtures, look settings, overrides, blackout)
      under `self._lock`, keeping lock hold times to microseconds.
-  2. Advances video playback using `time.monotonic()` pacing at
-     `video_fps * playback_speed`, decoding frames only when due (prevents CPU waste
-     when paused or on high-Hz DMX output).
-  3. Runs `VideoAnalyzer.analyze_frame()` whenever a new video frame arrives (or
-     when zones/mode change while paused), updating `last_analysis`.
+  2. Produces the current visual frame from either:
+       - **Slide Deck mode (`source_mode="slides"`, default):** renders the active
+         ProPresenter-style slide (with smooth ease-in-out crossfade transitions and
+         optional auto-advance sequencing).
+       - **Video File mode (`source_mode="video_file"`):** decodes video frames paced
+         via `time.monotonic()` at `video_fps * playback_speed`.
+  3. Runs `VideoAnalyzer.analyze_frame()` whenever a new frame arrives (or when
+     zones/mode/slide edit changes), updating `last_analysis`.
   4. Runs `DMXMapper.map_frame(..., dt_s)` EVERY tick so:
-       - Exponential smoothing glides stay silky smooth even between video frames.
-       - Simple Desk manual override faders respond instantaneously when video is paused.
+       - Exponential smoothing glides stay silky smooth even between frames.
+       - Simple Desk manual override faders respond instantaneously when paused.
        - Blackout drops DMX channels to 0 within a single tick (~28 ms).
   5. Sends the 512-byte buffer to the active `DMXBackend` (mock / USB-DMX / Art-Net / sACN / QLC+).
   6. Stores the latest `EngineSnapshot` atomically so the Qt GUI thread simply polls
@@ -34,7 +37,12 @@ import numpy as np
 from .dmx_mapper import DMXMapper, FixtureOutputState
 from .dmx_output import DMXBackend, MockDMXBackend, create_backend
 from .models import Fixture, LookSettings, OutputSettings, ProjectConfig, Zone
+from .slides import Slide, SlideRenderer, blend_crossfade, default_slides
 from .video_analyzer import FrameAnalysis, VideoAnalyzer
+
+
+SLIDE_RENDER_W = 640
+SLIDE_RENDER_H = 360
 
 
 @dataclass
@@ -45,6 +53,13 @@ class EngineSnapshot:
     analysis: FrameAnalysis | None = None
     swatches: list[FixtureOutputState] = field(default_factory=list)
     dmx_frame: bytes = bytes(512)
+    source_mode: str = "slides"  # "slides" or "video_file"
+    active_slide_index: int = 0
+    slide_count: int = 0
+    slide_elapsed_s: float = 0.0
+    slide_duration_s: float = 0.0
+    slide_playing: bool = True
+    auto_advance: bool = True
     position_frame: int = 0
     frame_count: int = 0
     position_s: float = 0.0
@@ -61,11 +76,11 @@ class EngineSnapshot:
     packets_sent: int = 0
     error_message: str = ""
     video_error: str = ""
-    looped_event: int = 0  # Increments whenever playback wraps around (audio resync hint)
+    looped_event: int = 0  # Increments whenever video playback wraps around
 
 
 class LightingEngine:
-    """Coordinates OpenCV video analysis, DMX mapping, and pluggable hardware output."""
+    """Coordinates slide deck & OpenCV playback, analysis, DMX mapping, and hardware output."""
 
     def __init__(self, project: ProjectConfig | None = None) -> None:
         self._lock = threading.RLock()
@@ -73,10 +88,24 @@ class LightingEngine:
         self._thread: threading.Thread | None = None
 
         self._analyzer = VideoAnalyzer()
+        self._slide_renderer = SlideRenderer()
         self._mapper = DMXMapper()
         self._backend: DMXBackend = MockDMXBackend()
 
         cfg = project if project is not None else ProjectConfig()
+        self._source_mode: str = cfg.source_mode if cfg.source_mode in ("slides", "video_file") else "slides"
+        self._slides: list[Slide] = copy.deepcopy(cfg.slides) if cfg.slides else default_slides()
+        self._active_slide_index: int = 0
+        self._prev_slide_frame: np.ndarray | None = None
+        self._transition_elapsed_s: float = 999.0
+        self._transition_duration_s: float = 0.0
+        self._slide_anim_t: float = 0.0
+        self._slide_elapsed_s: float = 0.0
+        self._slide_playing: bool = True  # Slides breathe & sequence smoothly right on launch!
+        self._auto_advance: bool = bool(cfg.auto_advance)
+        self._sequence_loop: bool = bool(cfg.sequence_loop)
+        self._slide_frame_accum: float = 0.0
+
         self._zones: list[Zone] = copy.deepcopy(cfg.zones)
         self._fixtures: list[Fixture] = copy.deepcopy(cfg.fixtures)
         self._look: LookSettings = copy.deepcopy(cfg.look)
@@ -89,7 +118,7 @@ class LightingEngine:
 
         # Pending one-shot commands from the UI thread
         self._pending_seek: int | None = None
-        self._force_reanalyze: bool = False
+        self._force_reanalyze: bool = True
         self._current_bgr: np.ndarray | None = None
         self._current_rgb_preview: np.ndarray | None = None
         self._last_analysis: FrameAnalysis | None = None
@@ -100,7 +129,7 @@ class LightingEngine:
         self._snapshot = EngineSnapshot()
         self._snapshot_lock = threading.Lock()
 
-        # Connect initial mock backend safely so Dry-Run works out of the box.
+        # Connect initial backend safely so Dry-Run works out of the box.
         self._connect_backend_locked(self._output)
 
     # ------------------------------------------------------------------
@@ -122,43 +151,135 @@ class LightingEngine:
         with self._lock:
             self._backend.disconnect()
             self._analyzer.close()
+            self._slide_renderer.close()
 
     def get_snapshot(self) -> EngineSnapshot:
         with self._snapshot_lock:
             return self._snapshot
 
     # ------------------------------------------------------------------
-    # Video Controls
+    # Source Mode & ProPresenter Slide Controls
     # ------------------------------------------------------------------
 
-    def load_video(self, path: str) -> tuple[bool, str]:
+    def set_source_mode(self, mode: str) -> None:
+        with self._lock:
+            if mode not in ("slides", "video_file"):
+                return
+            if mode == self._source_mode:
+                return
+            self._source_mode = mode
+            self._analyzer.reset_motion_history()
+            self._force_reanalyze = True
+
+    def update_slides(self, slides: list[Slide]) -> None:
+        with self._lock:
+            self._slides = copy.deepcopy(slides)
+            if not self._slides:
+                self._active_slide_index = 0
+                self._current_bgr = None
+                self._current_rgb_preview = None
+            else:
+                self._active_slide_index = max(0, min(len(self._slides) - 1, self._active_slide_index))
+            self._force_reanalyze = True
+
+    def go_to_slide(self, index: int, trigger_transition: bool = True) -> None:
+        with self._lock:
+            if not self._slides:
+                return
+            new_idx = max(0, min(len(self._slides) - 1, int(index)))
+            if trigger_transition and self._current_bgr is not None and self._source_mode == "slides":
+                self._prev_slide_frame = self._current_bgr.copy()
+                self._transition_elapsed_s = 0.0
+                self._transition_duration_s = max(0.0, float(self._slides[new_idx].transition_ms) / 1000.0)
+            else:
+                self._prev_slide_frame = None
+                self._transition_duration_s = 0.0
+                self._transition_elapsed_s = 999.0
+            self._active_slide_index = new_idx
+            self._slide_elapsed_s = 0.0
+            self._source_mode = "slides"
+            self._force_reanalyze = True
+
+    def next_slide(self) -> int:
+        with self._lock:
+            if not self._slides:
+                return 0
+            nxt = self._active_slide_index + 1
+            if nxt >= len(self._slides):
+                nxt = 0 if self._sequence_loop else len(self._slides) - 1
+            self.go_to_slide(nxt, trigger_transition=True)
+            return nxt
+
+    def prev_slide(self) -> int:
+        with self._lock:
+            if not self._slides:
+                return 0
+            prv = self._active_slide_index - 1
+            if prv < 0:
+                prv = len(self._slides) - 1 if self._sequence_loop else 0
+            self.go_to_slide(prv, trigger_transition=True)
+            return prv
+
+    def set_slide_playing(self, playing: bool) -> None:
+        with self._lock:
+            self._slide_playing = bool(playing)
+
+    def toggle_slide_play(self) -> bool:
+        with self._lock:
+            self._slide_playing = not self._slide_playing
+            return self._slide_playing
+
+    def set_auto_advance(self, enabled: bool) -> None:
+        with self._lock:
+            self._auto_advance = bool(enabled)
+
+    def set_sequence_loop(self, loop: bool) -> None:
+        with self._lock:
+            self._sequence_loop = bool(loop)
+
+    # ------------------------------------------------------------------
+    # Video File Controls
+    # ------------------------------------------------------------------
+
+    def load_video(self, path: str, switch_mode: bool = True) -> tuple[bool, str]:
         with self._lock:
             self._playing = False
             ok, err = self._analyzer.open(path)
             if not ok:
                 self._video_error = err
-                self._current_bgr = None
-                self._current_rgb_preview = None
-                self._last_analysis = None
+                if switch_mode:
+                    self._source_mode = "video_file"
+                    self._current_bgr = None
+                    self._current_rgb_preview = None
+                    self._last_analysis = None
                 self._mapper.reset()
                 self._publish_snapshot(bytes(512), [], 0.0, 0.0)
                 return False, err
 
             self._video_error = ""
+            if switch_mode:
+                self._source_mode = "video_file"
             self._mapper.reset()
             first = self._analyzer.seek(0)
-            self._set_current_frame(first)
+            if self._source_mode == "video_file":
+                self._set_current_frame(first)
             self._force_reanalyze = True
             return True, ""
 
     def set_playing(self, playing: bool) -> None:
         with self._lock:
+            if self._source_mode == "slides":
+                self._slide_playing = bool(playing)
+                return
             if playing and not self._analyzer.is_open:
                 return
             self._playing = bool(playing)
 
     def toggle_play(self) -> bool:
         with self._lock:
+            if self._source_mode == "slides":
+                self._slide_playing = not self._slide_playing
+                return self._slide_playing
             if not self._playing and not self._analyzer.is_open:
                 return False
             self._playing = not self._playing
@@ -237,6 +358,12 @@ class LightingEngine:
 
     def apply_project(self, project: ProjectConfig) -> None:
         with self._lock:
+            self._source_mode = project.source_mode if project.source_mode in ("slides", "video_file") else "slides"
+            self._slides = copy.deepcopy(project.slides) if project.slides else default_slides()
+            self._active_slide_index = 0
+            self._slide_elapsed_s = 0.0
+            self._auto_advance = bool(project.auto_advance)
+            self._sequence_loop = bool(project.sequence_loop)
             self._zones = [z.clamped() for z in project.zones]
             self._fixtures = copy.deepcopy(project.fixtures)
             self._look = copy.deepcopy(project.look)
@@ -257,7 +384,6 @@ class LightingEngine:
         if bgr is None:
             self._current_rgb_preview = None
             return
-        # Cap preview dimensions to keep Qt QImage uploads crisp and fast.
         h, w = bgr.shape[:2]
         max_w = 960
         if w > max_w:
@@ -274,20 +400,32 @@ class LightingEngine:
         analysis_fps: float,
         output_fps: float,
     ) -> None:
+        active_dur = 0.0
+        if self._slides and 0 <= self._active_slide_index < len(self._slides):
+            active_dur = float(self._slides[self._active_slide_index].duration_s)
+
+        is_playing = self._slide_playing if self._source_mode == "slides" else self._playing
         snap = EngineSnapshot(
             preview_rgb=self._current_rgb_preview,
             analysis=self._last_analysis,
             swatches=swatches,
             dmx_frame=dmx_frame,
+            source_mode=self._source_mode,
+            active_slide_index=self._active_slide_index,
+            slide_count=len(self._slides),
+            slide_elapsed_s=self._slide_elapsed_s,
+            slide_duration_s=active_dur,
+            slide_playing=self._slide_playing,
+            auto_advance=self._auto_advance,
             position_frame=self._analyzer.position_frame,
             frame_count=self._analyzer.frame_count,
             position_s=self._analyzer.position_s,
             duration_s=self._analyzer.duration_s,
-            video_fps=self._analyzer.fps if self._analyzer.is_open else 0.0,
-            video_size=(self._analyzer.width, self._analyzer.height),
+            video_fps=30.0 if self._source_mode == "slides" else (self._analyzer.fps if self._analyzer.is_open else 0.0),
+            video_size=(SLIDE_RENDER_W, SLIDE_RENDER_H) if self._source_mode == "slides" else (self._analyzer.width, self._analyzer.height),
             analysis_fps=analysis_fps,
             output_fps=output_fps,
-            playing=self._playing,
+            playing=is_playing,
             blackout=self._blackout,
             backend_id=self._backend.backend_id,
             backend_connected=self._backend.connected,
@@ -299,6 +437,69 @@ class LightingEngine:
         )
         with self._snapshot_lock:
             self._snapshot = snap
+
+    def _step_slides_locked(self, dt: float, speed: float) -> bool:
+        """Advance animated slide renderer and auto-advance cue sequence."""
+        if not self._slides:
+            self._current_bgr = None
+            self._current_rgb_preview = None
+            return False
+
+        slide_idx = max(0, min(len(self._slides) - 1, self._active_slide_index))
+        self._active_slide_index = slide_idx
+        active_slide = self._slides[slide_idx]
+
+        # Advance slide animation & auto-advance hold clock when playing.
+        if self._slide_playing:
+            self._slide_anim_t += dt * speed
+            if self._auto_advance and active_slide.duration_s > 0.05:
+                self._slide_elapsed_s += dt
+                if self._slide_elapsed_s >= active_slide.duration_s:
+                    nxt = slide_idx + 1
+                    if nxt >= len(self._slides):
+                        if self._sequence_loop:
+                            nxt = 0
+                        else:
+                            nxt = slide_idx
+                            self._slide_playing = False
+                    if nxt != slide_idx:
+                        if self._current_bgr is not None:
+                            self._prev_slide_frame = self._current_bgr.copy()
+                            self._transition_elapsed_s = 0.0
+                            self._transition_duration_s = max(0.0, float(self._slides[nxt].transition_ms) / 1000.0)
+                        self._active_slide_index = nxt
+                        self._slide_elapsed_s = 0.0
+                        active_slide = self._slides[nxt]
+
+        # Advance transition clock smoothly even if auto-advance is paused.
+        in_transition = False
+        if self._prev_slide_frame is not None and self._transition_duration_s > 0.01:
+            self._transition_elapsed_s += dt
+            if self._transition_elapsed_s < self._transition_duration_s:
+                in_transition = True
+            else:
+                self._prev_slide_frame = None
+
+        # Render slide frame at ~30 FPS cap (saves CPU while keeping DMX smooth at 35 Hz).
+        self._slide_frame_accum += dt
+        if self._slide_frame_accum < (1.0 / 32.0) and self._current_bgr is not None and not in_transition and not self._force_reanalyze:
+            return False
+        self._slide_frame_accum = 0.0
+
+        rendered = self._slide_renderer.render_slide(
+            active_slide,
+            t_s=self._slide_anim_t,
+            width=SLIDE_RENDER_W,
+            height=SLIDE_RENDER_H,
+            advance_video=self._slide_playing,
+            draw_text=True,
+        )
+        if in_transition and self._prev_slide_frame is not None:
+            progress = self._transition_elapsed_s / max(1e-4, self._transition_duration_s)
+            rendered = blend_crossfade(self._prev_slide_frame, rendered, progress)
+
+        self._set_current_frame(rendered)
+        return True
 
     def _loop(self) -> None:
         last_tick = time.monotonic()
@@ -331,44 +532,48 @@ class LightingEngine:
                 pending_seek = self._pending_seek
                 self._pending_seek = None
                 force_reanalyze = self._force_reanalyze
-                self._force_reanalyze = False
+                source_mode = self._source_mode
 
-                # Handle scrub/seek immediately
-                if pending_seek is not None and self._analyzer.is_open:
-                    seeked = self._analyzer.seek(pending_seek)
-                    if seeked is not None:
-                        self._set_current_frame(seeked)
-                        new_frame_ready = True
+                if source_mode == "slides":
+                    new_frame_ready = self._step_slides_locked(dt, speed)
+                    last_video_time = now
                     video_accum = 0.0
-                    last_video_time = now
-
-                # Advance playback frame clock when playing
-                if playing and self._analyzer.is_open:
-                    frame_period = 1.0 / max(1.0, self._analyzer.fps * speed)
-                    video_accum += min(0.25, now - last_video_time)
-                    last_video_time = now
-                    # Skip at most 2 frames if decoding lags behind real time.
-                    steps = 0
-                    while video_accum >= frame_period and steps < 3:
-                        ok, frame, looped = self._analyzer.read_frame(loop=loop_video)
-                        video_accum -= frame_period
-                        steps += 1
-                        if looped:
-                            self._looped_event += 1
-                        if ok and frame is not None:
-                            self._set_current_frame(frame)
-                            new_frame_ready = True
-                        elif not loop_video:
-                            self._playing = False
-                            video_accum = 0.0
-                            break
                 else:
-                    last_video_time = now
-                    video_accum = 0.0
+                    # Handle scrub/seek immediately
+                    if pending_seek is not None and self._analyzer.is_open:
+                        seeked = self._analyzer.seek(pending_seek)
+                        if seeked is not None:
+                            self._set_current_frame(seeked)
+                            new_frame_ready = True
+                        video_accum = 0.0
+                        last_video_time = now
 
+                    # Advance playback frame clock when playing
+                    if playing and self._analyzer.is_open:
+                        frame_period = 1.0 / max(1.0, self._analyzer.fps * speed)
+                        video_accum += min(0.25, now - last_video_time)
+                        last_video_time = now
+                        steps = 0
+                        while video_accum >= frame_period and steps < 3:
+                            ok, frame, looped = self._analyzer.read_frame(loop=loop_video)
+                            video_accum -= frame_period
+                            steps += 1
+                            if looped:
+                                self._looped_event += 1
+                            if ok and frame is not None:
+                                self._set_current_frame(frame)
+                                new_frame_ready = True
+                            elif not loop_video:
+                                self._playing = False
+                                video_accum = 0.0
+                                break
+                    else:
+                        last_video_time = now
+                        video_accum = 0.0
+
+                self._force_reanalyze = False
                 current_bgr = self._current_bgr
 
-                # Analyze only when a new frame arrived or user tweaked zones/palette count.
                 if current_bgr is not None and (new_frame_ready or force_reanalyze):
                     self._last_analysis = self._analyzer.analyze_frame(
                         current_bgr,
@@ -411,7 +616,6 @@ class LightingEngine:
 
                 self._publish_snapshot(dmx_bytes, swatches, measured_ana_fps, measured_out_fps)
 
-            # Sleep remaining time to hit configured DMX refresh rate.
             target_period = 1.0 / max(5.0, min(44.0, float(output_cfg.refresh_hz)))
             work_time = time.monotonic() - now
             sleep_time = target_period - work_time

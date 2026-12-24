@@ -1,0 +1,670 @@
+"""ProPresenter-style editable & sequentiable slide deck tab driving live DMX lighting."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..engine import EngineSnapshot
+from ..models import make_id
+from ..slides import (
+    SLIDE_GROUP_NAMES,
+    SLIDE_GROUPS,
+    SLIDE_KINDS,
+    Slide,
+    render_slide_thumbnail,
+)
+from .widgets import FixtureSwatchMonitor
+
+
+class _ColorButton(QPushButton):
+    """Clickable hex color swatch button opening QColorDialog."""
+
+    colorChanged = Signal(str)
+
+    def __init__(self, hex_color: str = "#0ea5e9", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._hex = hex_color
+        self.setFixedHeight(26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clicked.connect(self._pick)
+        self._apply_style()
+
+    def color_hex(self) -> str:
+        return self._hex
+
+    def set_color_hex(self, hex_color: str) -> None:
+        self._hex = hex_color
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        qc = QColor(self._hex)
+        if not qc.isValid():
+            qc = QColor("#0ea5e9")
+        luma = 0.2126 * qc.redF() + 0.7152 * qc.greenF() + 0.0722 * qc.blueF()
+        fg = "#0f172a" if luma > 0.56 else "#f8fafc"
+        self.setText(qc.name().upper())
+        self.setStyleSheet(
+            f"QPushButton {{ background-color: {qc.name()}; color: {fg}; "
+            f"border: 1px solid #475569; border-radius: 4px; font-family: 'JetBrains Mono', monospace; "
+            f"font-weight: 700; font-size: 11px; }}"
+        )
+
+    def _pick(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._hex), self, "Choose Slide Color")
+        if chosen.isValid():
+            self._hex = chosen.name()
+            self._apply_style()
+            self.colorChanged.emit(self._hex)
+
+
+class _SlideCard(QFrame):
+    """ProPresenter-style slide tile with color-coded group header, thumbnail, and live badge."""
+
+    clicked = Signal(int)
+
+    def __init__(self, index: int, slide: Slide, is_live: bool, is_selected: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._index = index
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumWidth(168)
+        self.setMaximumWidth(260)
+
+        group_hex = SLIDE_GROUPS.get(slide.group, "#64748b")
+        if is_live:
+            border = "2px solid #38bdf8"
+            bg = "#182433"
+        elif is_selected:
+            border = "2px solid #cbd5e1"
+            bg = "#1d222d"
+        else:
+            border = "1px solid #2a3140"
+            bg = "#171b22"
+
+        self.setObjectName("SlideCard")
+        self.setStyleSheet(
+            f"QFrame#SlideCard {{ background-color: {bg}; border: {border}; border-radius: 6px; }}"
+        )
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 6)
+        lay.setSpacing(4)
+
+        # Group header strip
+        hdr = QFrame()
+        hdr.setFixedHeight(20)
+        hdr.setStyleSheet(
+            f"background-color: {group_hex}; border-top-left-radius: 4px; border-top-right-radius: 4px;"
+        )
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(7, 0, 6, 0)
+        lbl_grp = QLabel(f"{index + 1} · {slide.group.upper()}")
+        lbl_grp.setStyleSheet("background: transparent; color: #0b1120; font-size: 9px; font-weight: 800;")
+        hl.addWidget(lbl_grp)
+        hl.addStretch(1)
+        if is_live:
+            live_chip = QLabel("LIVE")
+            live_chip.setStyleSheet(
+                "background: #0b1120; color: #38bdf8; border-radius: 3px; padding: 0px 4px; "
+                "font-size: 8px; font-weight: 800;"
+            )
+            hl.addWidget(live_chip)
+        lay.addWidget(hdr)
+
+        # Thumbnail image
+        thumb_rgb = render_slide_thumbnail(slide, width=192, height=108)
+        h, w, ch = thumb_rgb.shape
+        qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+        lbl_img = QLabel()
+        lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_img.setPixmap(QPixmap.fromImage(qimg))
+        lbl_img.setScaledContents(True)
+        lbl_img.setFixedHeight(96)
+        lbl_img.setStyleSheet("margin: 0 5px; border-radius: 3px; background: #0f1218;")
+        lay.addWidget(lbl_img)
+
+        # Footer: title + hold time
+        foot = QHBoxLayout()
+        foot.setContentsMargins(7, 0, 7, 0)
+        title_lbl = QLabel(slide.title)
+        title_lbl.setStyleSheet("background: transparent; color: #e2e8f0; font-weight: 600; font-size: 11px;")
+        dur_text = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
+        dur_lbl = QLabel(dur_text)
+        dur_lbl.setStyleSheet(
+            "background: #232a38; color: #94a3b8; border-radius: 3px; padding: 1px 4px; "
+            "font-family: 'JetBrains Mono', monospace; font-size: 9px;"
+        )
+        foot.addWidget(title_lbl, stretch=1)
+        foot.addWidget(dur_lbl)
+        lay.addLayout(foot)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self._index)
+        super().mousePressEvent(event)
+
+
+class SlidesTab(QWidget):
+    """ProPresenter-style slide deck, sequencer controls, live output preview, and slide editor."""
+
+    slidesChanged = Signal(list)  # list[Slide]
+    slideTriggered = Signal(int)  # Jump live output to slide index
+    prevRequested = Signal()
+    nextRequested = Signal()
+    playToggled = Signal()
+    autoAdvanceChanged = Signal(bool)
+    loopChanged = Signal(bool)
+    useSlidesModeRequested = Signal()
+
+    def __init__(
+        self,
+        slides: list[Slide],
+        auto_advance: bool = True,
+        sequence_loop: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._slides: list[Slide] = [Slide(**s.__dict__) for s in slides]
+        self._selected_idx: int = 0 if self._slides else -1
+        self._live_idx: int = 0
+        self._cards: list[_SlideCard] = []
+        self._loading_editor = False
+        self._last_thumb_refresh_key = None
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        # ---- Left Main Area: Sequence Toolbar + Slide Grid + Live Preview Strip ----
+        left = QVBoxLayout()
+        left.setSpacing(8)
+
+        # Sequence control bar
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+
+        self._btn_prev = QPushButton("◀ Prev")
+        self._btn_prev.clicked.connect(self.prevRequested.emit)
+        self._btn_play = QPushButton("Pause")
+        self._btn_play.setObjectName("PrimaryBtn")
+        self._btn_play.setMinimumWidth(78)
+        self._btn_play.clicked.connect(self.playToggled.emit)
+        self._btn_next = QPushButton("Next ▶")
+        self._btn_next.clicked.connect(self.nextRequested.emit)
+
+        self._chk_auto = QCheckBox("Auto-Advance")
+        self._chk_auto.setChecked(auto_advance)
+        self._chk_auto.toggled.connect(self.autoAdvanceChanged.emit)
+
+        self._chk_loop = QCheckBox("Loop")
+        self._chk_loop.setChecked(sequence_loop)
+        self._chk_loop.toggled.connect(self.loopChanged.emit)
+
+        self._btn_add = QPushButton("+ Slide")
+        self._btn_add.clicked.connect(self._add_slide)
+        self._btn_dup = QPushButton("Duplicate")
+        self._btn_dup.clicked.connect(self._duplicate_slide)
+        self._btn_del = QPushButton("Delete")
+        self._btn_del.clicked.connect(self._delete_slide)
+        self._btn_left = QPushButton("←")
+        self._btn_left.setToolTip("Move selected slide earlier in sequence")
+        self._btn_left.setFixedWidth(32)
+        self._btn_left.clicked.connect(lambda: self._move_slide(-1))
+        self._btn_right = QPushButton("→")
+        self._btn_right.setToolTip("Move selected slide later in sequence")
+        self._btn_right.setFixedWidth(32)
+        self._btn_right.clicked.connect(lambda: self._move_slide(1))
+
+        bar.addWidget(self._btn_prev)
+        bar.addWidget(self._btn_play)
+        bar.addWidget(self._btn_next)
+        bar.addSpacing(8)
+        bar.addWidget(self._chk_auto)
+        bar.addWidget(self._chk_loop)
+        bar.addStretch(1)
+        bar.addWidget(self._btn_add)
+        bar.addWidget(self._btn_dup)
+        bar.addWidget(self._btn_del)
+        bar.addWidget(self._btn_left)
+        bar.addWidget(self._btn_right)
+        left.addLayout(bar)
+
+        # Slide Deck banner (only visible when user switched to standalone video file mode)
+        self._mode_banner = QFrame()
+        self._mode_banner.setObjectName("WarnBanner")
+        mb = QHBoxLayout(self._mode_banner)
+        mb.setContentsMargins(10, 5, 10, 5)
+        mb.addWidget(QLabel("Standalone Video File is currently driving DMX output."))
+        mb.addStretch(1)
+        btn_back_slides = QPushButton("Switch Live Output to Slides")
+        btn_back_slides.clicked.connect(self.useSlidesModeRequested.emit)
+        mb.addWidget(btn_back_slides)
+        self._mode_banner.setVisible(False)
+        left.addWidget(self._mode_banner)
+
+        # Scrollable ProPresenter Slide Grid
+        self._grid_scroll = QScrollArea()
+        self._grid_scroll.setWidgetResizable(True)
+        self._grid_scroll.setStyleSheet("QScrollArea { background: #101318; border: 1px solid #262c38; border-radius: 6px; }")
+        self._grid_container = QWidget()
+        self._grid_container.setStyleSheet("background: #101318;")
+        self._grid = QGridLayout(self._grid_container)
+        self._grid.setContentsMargins(10, 10, 10, 10)
+        self._grid.setSpacing(10)
+        self._grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self._grid_scroll.setWidget(self._grid_container)
+        left.addWidget(self._grid_scroll, stretch=1)
+
+        # Sequence progress row
+        prog_row = QHBoxLayout()
+        prog_row.setSpacing(8)
+        self._seq_lbl = QLabel("Slide 1 / 6")
+        self._seq_lbl.setStyleSheet(
+            "font-family: 'JetBrains Mono', monospace; color: #7dd3fc; font-weight: 600;"
+        )
+        self._seq_prog = QProgressBar()
+        self._seq_prog.setRange(0, 100)
+        self._seq_prog.setFixedHeight(8)
+        self._seq_time_lbl = QLabel("0.0s / 5.0s")
+        self._seq_time_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #94a3b8;")
+        prog_row.addWidget(self._seq_lbl)
+        prog_row.addWidget(self._seq_prog, stretch=1)
+        prog_row.addWidget(self._seq_time_lbl)
+        left.addLayout(prog_row)
+
+        # Compact Live Output Preview + Fixture Swatch Monitor
+        bot_row = QHBoxLayout()
+        bot_row.setSpacing(10)
+
+        prev_box = QVBoxLayout()
+        prev_lbl = QLabel("LIVE SLIDE OUTPUT")
+        prev_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748b; letter-spacing: 0.8px;")
+        self._live_preview = QLabel("Awaiting slide...")
+        self._live_preview.setFixedSize(224, 126)
+        self._live_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._live_preview.setStyleSheet(
+            "background: #0c0e13; border: 1px solid #2c3445; border-radius: 5px; color: #64748b;"
+        )
+        prev_box.addWidget(prev_lbl)
+        prev_box.addWidget(self._live_preview)
+        bot_row.addLayout(prev_box)
+
+        sw_box = QVBoxLayout()
+        sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
+        sw_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748b; letter-spacing: 0.8px;")
+        self.swatch_monitor = FixtureSwatchMonitor()
+        self.swatch_monitor.setFixedHeight(126)
+        sw_box.addWidget(sw_lbl)
+        sw_box.addWidget(self.swatch_monitor)
+        bot_row.addLayout(sw_box, stretch=1)
+
+        left.addLayout(bot_row)
+        root.addLayout(left, stretch=3)
+
+        # ---- Right Dock: Live Slide Editor Inspector ----
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(308)
+        editor = QWidget()
+        ed_lay = QVBoxLayout(editor)
+        ed_lay.setContentsMargins(2, 0, 6, 4)
+        ed_lay.setSpacing(8)
+
+        info_grp = QGroupBox("Slide Cue Editor")
+        form = QFormLayout(info_grp)
+        form.setSpacing(7)
+
+        self._ed_title = QLineEdit()
+        self._ed_title.textChanged.connect(self._on_editor_changed)
+
+        self._ed_group = QComboBox()
+        self._ed_group.addItems(SLIDE_GROUP_NAMES)
+        self._ed_group.currentIndexChanged.connect(self._on_editor_changed)
+
+        self._ed_kind = QComboBox()
+        for key, label in SLIDE_KINDS:
+            self._ed_kind.addItem(label, key)
+        self._ed_kind.currentIndexChanged.connect(self._on_kind_changed)
+
+        self._media_row = QWidget()
+        mr = QHBoxLayout(self._media_row)
+        mr.setContentsMargins(0, 0, 0, 0)
+        mr.setSpacing(4)
+        self._ed_media_lbl = QLineEdit()
+        self._ed_media_lbl.setPlaceholderText("No media selected")
+        self._ed_media_lbl.setReadOnly(True)
+        btn_pick_media = QPushButton("Browse...")
+        btn_pick_media.clicked.connect(self._pick_slide_media)
+        mr.addWidget(self._ed_media_lbl, stretch=1)
+        mr.addWidget(btn_pick_media)
+
+        form.addRow("Title:", self._ed_title)
+        form.addRow("Cue Group:", self._ed_group)
+        form.addRow("Visual Style:", self._ed_kind)
+        form.addRow("Media File:", self._media_row)
+        ed_lay.addWidget(info_grp)
+
+        # Look & Animation Group
+        look_grp = QGroupBox("Colors && Motion")
+        lf = QFormLayout(look_grp)
+        lf.setSpacing(7)
+        self._ed_color_a = _ColorButton("#0ea5e9")
+        self._ed_color_a.colorChanged.connect(self._on_editor_changed)
+        self._ed_color_b = _ColorButton("#9333ea")
+        self._ed_color_b.colorChanged.connect(self._on_editor_changed)
+
+        ang_box = QHBoxLayout()
+        self._ed_angle = QSlider(Qt.Orientation.Horizontal)
+        self._ed_angle.setRange(0, 360)
+        self._ed_angle.valueChanged.connect(self._on_editor_changed)
+        self._ed_angle_lbl = QLabel("25°")
+        self._ed_angle_lbl.setFixedWidth(34)
+        ang_box.addWidget(self._ed_angle, stretch=1)
+        ang_box.addWidget(self._ed_angle_lbl)
+
+        spd_box = QHBoxLayout()
+        self._ed_speed = QSlider(Qt.Orientation.Horizontal)
+        self._ed_speed.setRange(0, 30)  # 0.0 .. 3.0x
+        self._ed_speed.valueChanged.connect(self._on_editor_changed)
+        self._ed_speed_lbl = QLabel("1.0x")
+        self._ed_speed_lbl.setFixedWidth(34)
+        spd_box.addWidget(self._ed_speed, stretch=1)
+        spd_box.addWidget(self._ed_speed_lbl)
+
+        lf.addRow("Color A:", self._ed_color_a)
+        lf.addRow("Color B:", self._ed_color_b)
+        lf.addRow("Gradient Angle:", ang_box)
+        lf.addRow("Motion Speed:", spd_box)
+        ed_lay.addWidget(look_grp)
+
+        # Text Overlay Group
+        txt_grp = QGroupBox("Slide Text Overlay")
+        tl = QVBoxLayout(txt_grp)
+        tl.setSpacing(6)
+        self._ed_show_text = QCheckBox("Show text on slide")
+        self._ed_show_text.toggled.connect(self._on_editor_changed)
+        self._ed_text = QPlainTextEdit()
+        self._ed_text.setPlaceholderText("Optional cue text or lyric line...")
+        self._ed_text.setFixedHeight(68)
+        self._ed_text.textChanged.connect(self._on_editor_changed)
+        tc_row = QHBoxLayout()
+        tc_row.addWidget(QLabel("Text Color:"))
+        self._ed_text_color = _ColorButton("#ffffff")
+        self._ed_text_color.colorChanged.connect(self._on_editor_changed)
+        tc_row.addWidget(self._ed_text_color, stretch=1)
+        tl.addWidget(self._ed_show_text)
+        tl.addWidget(self._ed_text)
+        tl.addLayout(tc_row)
+        ed_lay.addWidget(txt_grp)
+
+        # Timing / Sequencing Group
+        time_grp = QGroupBox("Transition && Timing")
+        tf = QFormLayout(time_grp)
+        tf.setSpacing(7)
+        self._ed_trans = QDoubleSpinBox()
+        self._ed_trans.setRange(0.0, 5000.0)
+        self._ed_trans.setSingleStep(50.0)
+        self._ed_trans.setSuffix(" ms")
+        self._ed_trans.valueChanged.connect(self._on_editor_changed)
+
+        self._ed_dur = QDoubleSpinBox()
+        self._ed_dur.setRange(0.0, 300.0)
+        self._ed_dur.setSingleStep(0.5)
+        self._ed_dur.setSuffix(" s")
+        self._ed_dur.setSpecialValueText("Manual Hold")
+        self._ed_dur.valueChanged.connect(self._on_editor_changed)
+
+        tf.addRow("Crossfade:", self._ed_trans)
+        tf.addRow("Auto-Advance:", self._ed_dur)
+        ed_lay.addWidget(time_grp)
+
+        tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #64748b; font-size: 10px;")
+        ed_lay.addWidget(tip)
+        ed_lay.addStretch(1)
+
+        scroll.setWidget(editor)
+        root.addWidget(scroll)
+
+        self._rebuild_grid()
+        self._load_editor_from_selected()
+
+    # ------------------------------------------------------------------
+    # Grid & Card Management
+    # ------------------------------------------------------------------
+
+    def _rebuild_grid(self) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._cards.clear()
+
+        cols = 3
+        for idx, slide in enumerate(self._slides):
+            card = _SlideCard(
+                index=idx,
+                slide=slide,
+                is_live=(idx == self._live_idx),
+                is_selected=(idx == self._selected_idx),
+            )
+            card.clicked.connect(self._on_card_clicked)
+            self._cards.append(card)
+            self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _on_card_clicked(self, index: int) -> None:
+        self._selected_idx = index
+        self._live_idx = index
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slideTriggered.emit(index)
+
+    # ------------------------------------------------------------------
+    # Editor Sync
+    # ------------------------------------------------------------------
+
+    def _load_editor_from_selected(self) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        s = self._slides[self._selected_idx]
+        self._loading_editor = True
+        try:
+            self._ed_title.setText(s.title)
+            gidx = self._ed_group.findText(s.group)
+            self._ed_group.setCurrentIndex(max(0, gidx))
+            kidx = self._ed_kind.findData(s.kind)
+            self._ed_kind.setCurrentIndex(max(0, kidx))
+            self._ed_media_lbl.setText(Path(s.media_path).name if s.media_path else "")
+            self._media_row.setEnabled(s.kind in ("image", "video"))
+            self._ed_color_a.set_color_hex(s.color_a)
+            self._ed_color_b.set_color_hex(s.color_b)
+            self._ed_angle.setValue(int(round(s.angle_deg)) % 361)
+            self._ed_angle_lbl.setText(f"{int(round(s.angle_deg))}°")
+            self._ed_speed.setValue(int(round(max(0.0, min(3.0, s.motion_speed)) * 10)))
+            self._ed_speed_lbl.setText(f"{s.motion_speed:.1f}x")
+            self._ed_show_text.setChecked(s.show_text)
+            self._ed_text.setPlainText(s.text)
+            self._ed_text_color.set_color_hex(s.text_color)
+            self._ed_trans.setValue(s.transition_ms)
+            self._ed_dur.setValue(s.duration_s)
+        finally:
+            self._loading_editor = False
+
+    def _on_kind_changed(self) -> None:
+        kind = str(self._ed_kind.currentData())
+        self._media_row.setEnabled(kind in ("image", "video"))
+        self._on_editor_changed()
+
+    def _on_editor_changed(self) -> None:
+        if self._loading_editor or not (0 <= self._selected_idx < len(self._slides)):
+            return
+        s = self._slides[self._selected_idx]
+        s.title = self._ed_title.text().strip() or f"Slide {self._selected_idx + 1}"
+        s.group = self._ed_group.currentText()
+        s.kind = str(self._ed_kind.currentData())
+        s.color_a = self._ed_color_a.color_hex()
+        s.color_b = self._ed_color_b.color_hex()
+        s.angle_deg = float(self._ed_angle.value())
+        s.motion_speed = self._ed_speed.value() / 10.0
+        s.show_text = self._ed_show_text.isChecked()
+        s.text = self._ed_text.toPlainText()
+        s.text_color = self._ed_text_color.color_hex()
+        s.transition_ms = self._ed_trans.value()
+        s.duration_s = self._ed_dur.value()
+
+        self._ed_angle_lbl.setText(f"{int(s.angle_deg)}°")
+        self._ed_speed_lbl.setText(f"{s.motion_speed:.1f}x")
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    def _pick_slide_media(self) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        s = self._slides[self._selected_idx]
+        if s.kind == "video":
+            flt = "Video Files (*.mp4 *.mov *.avi *.mkv *.webm);;All Files (*)"
+        else:
+            flt = "Image Files (*.png *.jpg *.jpeg *.webp *.bmp);;All Files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose Slide Media", "", flt)
+        if not path:
+            return
+        s.media_path = path
+        self._ed_media_lbl.setText(Path(path).name)
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    # ------------------------------------------------------------------
+    # Sequence Editing Operations
+    # ------------------------------------------------------------------
+
+    def _add_slide(self) -> None:
+        new_s = Slide(
+            id=make_id("slide"),
+            title=f"Slide {len(self._slides) + 1}",
+            group="Verse",
+            kind="gradient",
+            color_a="#0ea5e9",
+            color_b="#f97316",
+            text=f"SLIDE {len(self._slides) + 1}",
+            duration_s=5.0,
+        )
+        self._slides.append(new_s)
+        self._selected_idx = len(self._slides) - 1
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    def _duplicate_slide(self) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        cloned = self._slides[self._selected_idx].clone()
+        insert_at = self._selected_idx + 1
+        self._slides.insert(insert_at, cloned)
+        self._selected_idx = insert_at
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    def _delete_slide(self) -> None:
+        if len(self._slides) <= 1 or not (0 <= self._selected_idx < len(self._slides)):
+            return
+        del self._slides[self._selected_idx]
+        self._selected_idx = max(0, min(len(self._slides) - 1, self._selected_idx))
+        self._live_idx = max(0, min(len(self._slides) - 1, self._live_idx))
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+        self.slideTriggered.emit(self._live_idx)
+
+    def _move_slide(self, delta: int) -> None:
+        idx = self._selected_idx
+        target = idx + delta
+        if not (0 <= idx < len(self._slides) and 0 <= target < len(self._slides)):
+            return
+        self._slides[idx], self._slides[target] = self._slides[target], self._slides[idx]
+        if self._live_idx == idx:
+            self._live_idx = target
+        elif self._live_idx == target:
+            self._live_idx = idx
+        self._selected_idx = target
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    # ------------------------------------------------------------------
+    # Public Sync API
+    # ------------------------------------------------------------------
+
+    def current_slides(self) -> list[Slide]:
+        return [Slide(**s.__dict__) for s in self._slides]
+
+    def apply_config(self, slides: list[Slide], auto_advance: bool = True, sequence_loop: bool = True) -> None:
+        self._slides = [Slide(**s.__dict__) for s in slides]
+        self._selected_idx = 0 if self._slides else -1
+        self._live_idx = 0
+        self._chk_auto.blockSignals(True)
+        self._chk_auto.setChecked(auto_advance)
+        self._chk_auto.blockSignals(False)
+        self._chk_loop.blockSignals(True)
+        self._chk_loop.setChecked(sequence_loop)
+        self._chk_loop.blockSignals(False)
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+
+    def update_snapshot(self, snap: EngineSnapshot) -> None:
+        self._mode_banner.setVisible(snap.source_mode != "slides")
+        self._btn_play.setText("Pause" if snap.slide_playing else "Play")
+
+        if snap.active_slide_index != self._live_idx and 0 <= snap.active_slide_index < len(self._slides):
+            self._live_idx = snap.active_slide_index
+            self._rebuild_grid()
+
+        if self._slides and 0 <= self._live_idx < len(self._slides):
+            active = self._slides[self._live_idx]
+            self._seq_lbl.setText(f"Slide {self._live_idx + 1}/{len(self._slides)} · {active.title}")
+            if snap.slide_duration_s > 0.05 and snap.auto_advance:
+                pct = int(min(100, (snap.slide_elapsed_s / snap.slide_duration_s) * 100))
+                self._seq_prog.setValue(pct)
+                self._seq_time_lbl.setText(f"{snap.slide_elapsed_s:.1f}s / {snap.slide_duration_s:.1f}s")
+            else:
+                self._seq_prog.setValue(0)
+                self._seq_time_lbl.setText("HOLD")
+
+        # Update compact live preview image
+        if snap.preview_rgb is not None:
+            rgb: np.ndarray = snap.preview_rgb
+            h, w, ch = rgb.shape
+            qimg = QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+            pix = QPixmap.fromImage(qimg).scaled(
+                self._live_preview.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+            self._live_preview.setPixmap(pix)
+
+        self.swatch_monitor.set_swatches(snap.swatches)

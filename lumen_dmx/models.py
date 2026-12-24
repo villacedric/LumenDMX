@@ -184,25 +184,46 @@ class OutputSettings:
 class ProjectConfig:
     """Complete serializable project preset."""
 
-    version: str = "1.0"
+    version: str = "1.1"
+    source_mode: str = "slides"  # "slides" or "video_file"
     video_path: str = ""
     playback_speed: float = 1.0
     loop: bool = True
     muted: bool = False
+    auto_advance: bool = True
+    sequence_loop: bool = True
+    slides: list[Any] = field(default_factory=list)  # list[Slide]
     zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
     fixtures: list[Fixture] = field(default_factory=list)
     look: LookSettings = field(default_factory=LookSettings)
     output: OutputSettings = field(default_factory=OutputSettings)
     manual_overrides: dict[str, int] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if not self.slides:
+            from .slides import default_slides
+
+            self.slides = default_slides()
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ProjectConfig":
+        from .slides import Slide, default_slides
+
         zones = [Zone(**z).clamped() for z in data.get("zones", [])]
         if not zones:
             zones = build_zone_preset("4-Zone Stage Wash")
+
+        slides: list[Slide] = []
+        for s in data.get("slides", []):
+            s_fields = {k: v for k, v in s.items() if k in Slide.__dataclass_fields__}
+            if "id" not in s_fields:
+                s_fields["id"] = make_id("slide")
+            slides.append(Slide(**s_fields))
+        if not slides:
+            slides = default_slides()
 
         fixtures: list[Fixture] = []
         for f in data.get("fixtures", []):
@@ -241,12 +262,20 @@ class ProjectConfig:
             except (TypeError, ValueError):
                 continue
 
+        source_mode = str(data.get("source_mode", "slides"))
+        if source_mode not in ("slides", "video_file"):
+            source_mode = "slides"
+
         return cls(
-            version=str(data.get("version", "1.0")),
+            version=str(data.get("version", "1.1")),
+            source_mode=source_mode,
             video_path=str(data.get("video_path", "")),
             playback_speed=max(0.1, min(4.0, float(data.get("playback_speed", 1.0)))),
             loop=bool(data.get("loop", True)),
             muted=bool(data.get("muted", False)),
+            auto_advance=bool(data.get("auto_advance", True)),
+            sequence_loop=bool(data.get("sequence_loop", True)),
+            slides=slides,
             zones=zones,
             fixtures=fixtures,
             look=LookSettings(**look_fields),
