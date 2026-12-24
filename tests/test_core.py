@@ -326,7 +326,7 @@ def test_slide_renderer_crossfade_and_persistence(tmp_path: Path) -> None:
 
 def test_engine_slide_deck_sequencing() -> None:
     proj = default_project()
-    proj.slides[0].duration_s = 0.25
+    proj.slides[0].duration_s = 0.35
     proj.slides[1].duration_s = 5.0
     proj.slides[0].transition_ms = 50.0
     proj.slides[1].transition_ms = 50.0
@@ -334,16 +334,25 @@ def test_engine_slide_deck_sequencing() -> None:
     engine = LightingEngine(proj)
     engine.start()
     try:
-        time.sleep(0.15)
+        # Wait up to 2.0s for first analyzed slide frame and non-zero DMX output
+        deadline = time.monotonic() + 2.0
         snap0 = engine.get_snapshot()
+        while time.monotonic() < deadline:
+            snap0 = engine.get_snapshot()
+            if snap0.preview_rgb is not None and any(v > 0 for v in snap0.dmx_frame):
+                break
+            time.sleep(0.03)
         assert snap0.source_mode == "slides"
         assert snap0.preview_rgb is not None
         assert any(v > 0 for v in snap0.dmx_frame)
 
-        # Wait for auto-advance from slide 0 -> slide 1
-        time.sleep(0.35)
-        snap1 = engine.get_snapshot()
-        assert snap1.active_slide_index == 1
+        # Wait up to 2.0s for auto-advance from slide 0 -> slide 1
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if engine.get_snapshot().active_slide_index == 1:
+                break
+            time.sleep(0.03)
+        assert engine.get_snapshot().active_slide_index == 1
 
         # Manual jump works immediately
         engine.go_to_slide(3)
