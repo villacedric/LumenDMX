@@ -235,7 +235,6 @@ def test_dropdown_panels_and_zone_context_menu(qapp: QApplication) -> None:
     # Right-side dropdown selectors are outside QScrollArea (no popup clipping)
     for combo, stack in (
         (vtab._panel_selector, vtab._panel_stack),
-        (stab._ed_panel_selector, stab._ed_stack),
     ):
         assert combo.accessibleName()
         parent = combo.parentWidget()
@@ -246,6 +245,16 @@ def test_dropdown_panels_and_zone_context_menu(qapp: QApplication) -> None:
         for i in range(combo.count()):
             combo.setCurrentIndex(i)
             assert stack.currentIndex() == i
+    
+    # Slide editor uses independent collapsible sections
+    sections = stab._ed_sections
+    assert list(sections) == ["cue", "routing", "colors", "text", "timing"]
+    for section in sections.values():
+        section.set_expanded(True)
+        assert not section.body.isHidden()
+        section.set_expanded(False)
+        assert section.body.isHidden()
+    sections["cue"].set_expanded(True)
 
     vtab.select_panel("zones")
     assert vtab._panel_stack.currentIndex() == 3
