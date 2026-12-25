@@ -57,6 +57,7 @@ class Zone:
     w: float
     h: float
     feather: float = 0.35
+    shape: str = "rect"  # "rect" or "circle"
 
     def clamped(self) -> "Zone":
         w = max(0.05, min(1.0, float(self.w)))
@@ -64,7 +65,8 @@ class Zone:
         x = max(0.0, min(1.0 - w, float(self.x)))
         y = max(0.0, min(1.0 - h, float(self.y)))
         feather = max(0.0, min(1.0, float(self.feather)))
-        return Zone(id=self.id, name=self.name, x=x, y=y, w=w, h=h, feather=feather)
+        shape = self.shape if self.shape in ("rect", "circle") else "rect"
+        return Zone(id=self.id, name=self.name, x=x, y=y, w=w, h=h, feather=feather, shape=shape)
 
 
 def build_zone_preset(preset_name: str) -> list[Zone]:
@@ -221,6 +223,12 @@ class ProjectConfig:
             s_fields = {k: v for k, v in s.items() if k in Slide.__dataclass_fields__}
             if "id" not in s_fields:
                 s_fields["id"] = make_id("slide")
+            raw_cz = s_fields.get("custom_zones") or []
+            s_fields["custom_zones"] = [
+                Zone(**{k: v for k, v in cz.items() if k in Zone.__dataclass_fields__}).clamped()
+                for cz in raw_cz
+                if isinstance(cz, dict)
+            ]
             slides.append(Slide(**s_fields))
         if not slides:
             slides = default_slides()

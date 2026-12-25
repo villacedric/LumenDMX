@@ -96,40 +96,47 @@ class _SlideCard(QFrame):
 
         group_hex = SLIDE_GROUPS.get(slide.group, "#64748b")
         if is_live:
-            border = "2px solid #38bdf8"
-            bg = "#182433"
+            border = "2px solid #1db954"
+            bg = "#18261d"
         elif is_selected:
-            border = "2px solid #cbd5e1"
-            bg = "#1d222d"
+            border = "2px solid #ffffff"
+            bg = "#242424"
         else:
-            border = "1px solid #2a3140"
-            bg = "#171b22"
+            border = "1px solid #282828"
+            bg = "#181818"
 
         self.setObjectName("SlideCard")
         self.setStyleSheet(
-            f"QFrame#SlideCard {{ background-color: {bg}; border: {border}; border-radius: 6px; }}"
+            f"QFrame#SlideCard {{ background-color: {bg}; border: {border}; border-radius: 8px; }}"
         )
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 6)
-        lay.setSpacing(4)
+        lay.setContentsMargins(0, 0, 0, 7)
+        lay.setSpacing(5)
 
         # Group header strip
         hdr = QFrame()
         hdr.setFixedHeight(20)
         hdr.setStyleSheet(
-            f"background-color: {group_hex}; border-top-left-radius: 4px; border-top-right-radius: 4px;"
+            f"background-color: {group_hex}; border-top-left-radius: 6px; border-top-right-radius: 6px;"
         )
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(7, 0, 6, 0)
+        hl.setContentsMargins(8, 0, 6, 0)
         lbl_grp = QLabel(f"{index + 1} · {slide.group.upper()}")
-        lbl_grp.setStyleSheet("background: transparent; color: #0b1120; font-size: 9px; font-weight: 800;")
+        lbl_grp.setStyleSheet("background: transparent; color: #000000; font-size: 9px; font-weight: 800;")
         hl.addWidget(lbl_grp)
         hl.addStretch(1)
+        if not slide.use_global_zones:
+            cz_chip = QLabel("CUSTOM ZONES")
+            cz_chip.setStyleSheet(
+                "background: rgba(0,0,0,0.65); color: #fde68a; border-radius: 3px; padding: 0px 4px; "
+                "font-size: 8px; font-weight: 800;"
+            )
+            hl.addWidget(cz_chip)
         if is_live:
             live_chip = QLabel("LIVE")
             live_chip.setStyleSheet(
-                "background: #0b1120; color: #38bdf8; border-radius: 3px; padding: 0px 4px; "
+                "background: #000000; color: #1ed760; border-radius: 3px; padding: 0px 5px; "
                 "font-size: 8px; font-weight: 800;"
             )
             hl.addWidget(live_chip)
@@ -144,18 +151,18 @@ class _SlideCard(QFrame):
         lbl_img.setPixmap(QPixmap.fromImage(qimg))
         lbl_img.setScaledContents(True)
         lbl_img.setFixedHeight(96)
-        lbl_img.setStyleSheet("margin: 0 5px; border-radius: 3px; background: #0f1218;")
+        lbl_img.setStyleSheet("margin: 0 6px; border-radius: 4px; background: #121212;")
         lay.addWidget(lbl_img)
 
         # Footer: title + hold time
         foot = QHBoxLayout()
-        foot.setContentsMargins(7, 0, 7, 0)
+        foot.setContentsMargins(8, 0, 8, 0)
         title_lbl = QLabel(slide.title)
-        title_lbl.setStyleSheet("background: transparent; color: #e2e8f0; font-weight: 600; font-size: 11px;")
+        title_lbl.setStyleSheet("background: transparent; color: #ffffff; font-weight: 600; font-size: 11px;")
         dur_text = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
         dur_lbl = QLabel(dur_text)
         dur_lbl.setStyleSheet(
-            "background: #232a38; color: #94a3b8; border-radius: 3px; padding: 1px 4px; "
+            "background: #282828; color: #b3b3b3; border-radius: 4px; padding: 1px 5px; "
             "font-family: 'JetBrains Mono', monospace; font-size: 9px;"
         )
         foot.addWidget(title_lbl, stretch=1)
@@ -179,6 +186,7 @@ class SlidesTab(QWidget):
     autoAdvanceChanged = Signal(bool)
     loopChanged = Signal(bool)
     useSlidesModeRequested = Signal()
+    editSlideZonesRequested = Signal(int)  # Jump to Analyzer & Zones for slide index
 
     def __init__(
         self,
@@ -205,15 +213,18 @@ class SlidesTab(QWidget):
 
         # Sequence control bar
         bar = QHBoxLayout()
-        bar.setSpacing(6)
+        bar.setSpacing(5)
 
         self._btn_prev = QPushButton("◀ Prev")
+        self._btn_prev.setStyleSheet("padding: 5px 10px;")
         self._btn_prev.clicked.connect(self.prevRequested.emit)
         self._btn_play = QPushButton("Pause")
         self._btn_play.setObjectName("PrimaryBtn")
-        self._btn_play.setMinimumWidth(78)
+        self._btn_play.setMinimumWidth(68)
+        self._btn_play.setStyleSheet("padding: 5px 12px;")
         self._btn_play.clicked.connect(self.playToggled.emit)
         self._btn_next = QPushButton("Next ▶")
+        self._btn_next.setStyleSheet("padding: 5px 10px;")
         self._btn_next.clicked.connect(self.nextRequested.emit)
 
         self._chk_auto = QCheckBox("Auto-Advance")
@@ -225,24 +236,29 @@ class SlidesTab(QWidget):
         self._chk_loop.toggled.connect(self.loopChanged.emit)
 
         self._btn_add = QPushButton("+ Slide")
+        self._btn_add.setStyleSheet("padding: 5px 10px;")
         self._btn_add.clicked.connect(self._add_slide)
         self._btn_dup = QPushButton("Duplicate")
+        self._btn_dup.setStyleSheet("padding: 5px 10px;")
         self._btn_dup.clicked.connect(self._duplicate_slide)
         self._btn_del = QPushButton("Delete")
+        self._btn_del.setStyleSheet("padding: 5px 10px;")
         self._btn_del.clicked.connect(self._delete_slide)
         self._btn_left = QPushButton("←")
         self._btn_left.setToolTip("Move selected slide earlier in sequence")
         self._btn_left.setFixedWidth(32)
+        self._btn_left.setStyleSheet("padding: 5px 0px;")
         self._btn_left.clicked.connect(lambda: self._move_slide(-1))
         self._btn_right = QPushButton("→")
         self._btn_right.setToolTip("Move selected slide later in sequence")
         self._btn_right.setFixedWidth(32)
+        self._btn_right.setStyleSheet("padding: 5px 0px;")
         self._btn_right.clicked.connect(lambda: self._move_slide(1))
 
         bar.addWidget(self._btn_prev)
         bar.addWidget(self._btn_play)
         bar.addWidget(self._btn_next)
-        bar.addSpacing(8)
+        bar.addSpacing(4)
         bar.addWidget(self._chk_auto)
         bar.addWidget(self._chk_loop)
         bar.addStretch(1)
@@ -269,12 +285,12 @@ class SlidesTab(QWidget):
         # Scrollable ProPresenter Slide Grid
         self._grid_scroll = QScrollArea()
         self._grid_scroll.setWidgetResizable(True)
-        self._grid_scroll.setStyleSheet("QScrollArea { background: #101318; border: 1px solid #262c38; border-radius: 6px; }")
+        self._grid_scroll.setStyleSheet("QScrollArea { background: #121212; border: 1px solid #242424; border-radius: 8px; }")
         self._grid_container = QWidget()
-        self._grid_container.setStyleSheet("background: #101318;")
+        self._grid_container.setStyleSheet("background: #121212;")
         self._grid = QGridLayout(self._grid_container)
-        self._grid.setContentsMargins(10, 10, 10, 10)
-        self._grid.setSpacing(10)
+        self._grid.setContentsMargins(12, 12, 12, 12)
+        self._grid.setSpacing(12)
         self._grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._grid_scroll.setWidget(self._grid_container)
         left.addWidget(self._grid_scroll, stretch=1)
@@ -284,13 +300,13 @@ class SlidesTab(QWidget):
         prog_row.setSpacing(8)
         self._seq_lbl = QLabel("Slide 1 / 6")
         self._seq_lbl.setStyleSheet(
-            "font-family: 'JetBrains Mono', monospace; color: #7dd3fc; font-weight: 600;"
+            "font-family: 'JetBrains Mono', monospace; color: #1ed760; font-weight: 700;"
         )
         self._seq_prog = QProgressBar()
         self._seq_prog.setRange(0, 100)
-        self._seq_prog.setFixedHeight(8)
+        self._seq_prog.setFixedHeight(6)
         self._seq_time_lbl = QLabel("0.0s / 5.0s")
-        self._seq_time_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #94a3b8;")
+        self._seq_time_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #b3b3b3;")
         prog_row.addWidget(self._seq_lbl)
         prog_row.addWidget(self._seq_prog, stretch=1)
         prog_row.addWidget(self._seq_time_lbl)
@@ -302,12 +318,12 @@ class SlidesTab(QWidget):
 
         prev_box = QVBoxLayout()
         prev_lbl = QLabel("LIVE SLIDE OUTPUT")
-        prev_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748b; letter-spacing: 0.8px;")
+        prev_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self._live_preview = QLabel("Awaiting slide...")
         self._live_preview.setFixedSize(224, 126)
         self._live_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._live_preview.setStyleSheet(
-            "background: #0c0e13; border: 1px solid #2c3445; border-radius: 5px; color: #64748b;"
+            "background: #181818; border: 1px solid #282828; border-radius: 8px; color: #727272;"
         )
         prev_box.addWidget(prev_lbl)
         prev_box.addWidget(self._live_preview)
@@ -315,7 +331,7 @@ class SlidesTab(QWidget):
 
         sw_box = QVBoxLayout()
         sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
-        sw_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748b; letter-spacing: 0.8px;")
+        sw_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self.swatch_monitor = FixtureSwatchMonitor()
         self.swatch_monitor.setFixedHeight(126)
         sw_box.addWidget(sw_lbl)
@@ -328,7 +344,7 @@ class SlidesTab(QWidget):
         # ---- Right Dock: Live Slide Editor Inspector ----
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(308)
+        scroll.setFixedWidth(316)
         editor = QWidget()
         ed_lay = QVBoxLayout(editor)
         ed_lay.setContentsMargins(2, 0, 6, 4)
@@ -367,6 +383,38 @@ class SlidesTab(QWidget):
         form.addRow("Visual Style:", self._ed_kind)
         form.addRow("Media File:", self._media_row)
         ed_lay.addWidget(info_grp)
+
+        # Zone Routing Group (Global Zones vs Custom per-slide zones)
+        zone_grp = QGroupBox("Sampling Zones for Slide")
+        zg_lay = QVBoxLayout(zone_grp)
+        zg_lay.setSpacing(6)
+        z_pills = QHBoxLayout()
+        z_pills.setSpacing(6)
+        self._btn_z_global = QPushButton("Global Zones")
+        self._btn_z_global.setObjectName("PillBtn")
+        self._btn_z_global.setCheckable(True)
+        self._btn_z_global.setToolTip("Use the shared global zone layout across this slide.")
+        self._btn_z_global.clicked.connect(lambda: self._on_slide_zone_mode_clicked(True))
+
+        self._btn_z_custom = QPushButton("Custom for Slide")
+        self._btn_z_custom.setObjectName("PillBtn")
+        self._btn_z_custom.setCheckable(True)
+        self._btn_z_custom.setToolTip("Define custom zone positions/shapes exclusively for this slide.")
+        self._btn_z_custom.clicked.connect(lambda: self._on_slide_zone_mode_clicked(False))
+
+        z_pills.addWidget(self._btn_z_global, stretch=1)
+        z_pills.addWidget(self._btn_z_custom, stretch=1)
+        zg_lay.addLayout(z_pills)
+
+        self._z_summary_lbl = QLabel("Using shared Global Zones")
+        self._z_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._z_summary_lbl.setWordWrap(True)
+        zg_lay.addWidget(self._z_summary_lbl)
+
+        self._btn_edit_zones = QPushButton("Edit Zones on Canvas →")
+        self._btn_edit_zones.clicked.connect(self._on_edit_zones_clicked)
+        zg_lay.addWidget(self._btn_edit_zones)
+        ed_lay.addWidget(zone_grp)
 
         # Look & Animation Group
         look_grp = QGroupBox("Colors && Motion")
@@ -409,7 +457,7 @@ class SlidesTab(QWidget):
         self._ed_show_text.toggled.connect(self._on_editor_changed)
         self._ed_text = QPlainTextEdit()
         self._ed_text.setPlaceholderText("Optional cue text or lyric line...")
-        self._ed_text.setFixedHeight(68)
+        self._ed_text.setFixedHeight(64)
         self._ed_text.textChanged.connect(self._on_editor_changed)
         tc_row = QHBoxLayout()
         tc_row.addWidget(QLabel("Text Color:"))
@@ -444,7 +492,7 @@ class SlidesTab(QWidget):
 
         tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #64748b; font-size: 10px;")
+        tip.setStyleSheet("color: #727272; font-size: 10px;")
         ed_lay.addWidget(tip)
         ed_lay.addStretch(1)
 
@@ -463,6 +511,7 @@ class SlidesTab(QWidget):
             item = self._grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.setParent(None)
                 w.deleteLater()
         self._cards.clear()
 
@@ -513,8 +562,43 @@ class SlidesTab(QWidget):
             self._ed_text_color.set_color_hex(s.text_color)
             self._ed_trans.setValue(s.transition_ms)
             self._ed_dur.setValue(s.duration_s)
+            self._sync_zone_ui(s)
         finally:
             self._loading_editor = False
+
+    def _sync_zone_ui(self, s: Slide) -> None:
+        self._btn_z_global.setChecked(s.use_global_zones)
+        self._btn_z_custom.setChecked(not s.use_global_zones)
+        if s.use_global_zones:
+            self._z_summary_lbl.setText("Using shared Global Zones (same layout for all slides).")
+        else:
+            cnt = len(s.custom_zones)
+            self._z_summary_lbl.setText(
+                f"Custom layout for '{s.title}' ({cnt} zone{'s' if cnt != 1 else ''})."
+            )
+
+    def _on_slide_zone_mode_clicked(self, use_global: bool) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        s = self._slides[self._selected_idx]
+        s.use_global_zones = bool(use_global)
+        self._sync_zone_ui(s)
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    def _on_edit_zones_clicked(self) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        self.editSlideZonesRequested.emit(self._selected_idx)
+
+    def update_slide_zones(self, index: int, use_global: bool, custom_zones: list) -> None:
+        if 0 <= index < len(self._slides):
+            s = self._slides[index]
+            s.use_global_zones = bool(use_global)
+            s.custom_zones = [z.clamped() for z in custom_zones]
+            if index == self._selected_idx:
+                self._sync_zone_ui(s)
+            self._rebuild_grid()
 
     def _on_kind_changed(self) -> None:
         kind = str(self._ed_kind.currentData())

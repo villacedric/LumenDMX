@@ -9,13 +9,13 @@ videos with smooth crossfade transitions between slides.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .models import make_id
+from .models import Zone, make_id
 
 
 SLIDE_KINDS: list[tuple[str, str]] = [
@@ -85,6 +85,8 @@ class Slide:
     media_path: str = ""
     transition_ms: float = 650.0
     duration_s: float = 6.0  # Auto-advance hold time in seconds (0 = manual hold)
+    use_global_zones: bool = True
+    custom_zones: list[Zone] = field(default_factory=list)
 
     def clone(self) -> "Slide":
         return Slide(
@@ -102,6 +104,8 @@ class Slide:
             media_path=self.media_path,
             transition_ms=self.transition_ms,
             duration_s=self.duration_s,
+            use_global_zones=self.use_global_zones,
+            custom_zones=[z.clamped() for z in self.custom_zones],
         )
 
 

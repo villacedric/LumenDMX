@@ -1,4 +1,4 @@
-"""Main lighting-console window combining all tabs, top control bar, presets, and engine sync."""
+"""Main lighting-console window with Spotify-inspired minimalist layout, sidebar nav, and per-slide zone routing."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -16,15 +17,15 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QStackedWidget,
     QStatusBar,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..demo_video import generate_video
 from ..engine import LightingEngine
-from ..models import ProjectConfig, default_project
+from ..models import ProjectConfig, Zone, default_project
 from ..paths import app_data_dir, presets_dir, resource_path
 from .fixtures_tab import FixturesTab
 from .output_tab import OutputTab
@@ -111,20 +112,31 @@ class _OptionalAudioPlayer:
             pass
 
 
+PAGE_TITLES: list[str] = [
+    "Slides & Deck",
+    "Analyzer & Zones",
+    "Fixtures / Patch",
+    "Output / USB-DMX",
+    "Simple Desk",
+]
+
+
 class MainWindow(QMainWindow):
-    """Top-level QLC+-inspired LumenDMX desktop console."""
+    """Top-level minimalist Spotify-inspired LumenDMX desktop console."""
 
     def __init__(self, initial_video: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("LumenDMX — Video to DMX Lighting")
-        self.resize(1280, 820)
-        self.setMinimumSize(980, 660)
+        self.setWindowTitle("LumenDMX")
+        self.resize(1320, 840)
+        self.setMinimumSize(1020, 680)
         icon_file = resource_path("assets/lumen_dmx_icon.png")
         if icon_file.exists():
             self.setWindowIcon(QIcon(str(icon_file)))
 
         self._project = default_project()
         self._last_loop_event = 0
+        self._last_synced_slide_idx = -1
+        self._last_synced_using_global = True
         self._audio = _OptionalAudioPlayer()
 
         self._engine = LightingEngine(self._project)
@@ -132,6 +144,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._wire_signals()
         self._setup_shortcuts()
+        self._sync_analyzer_zone_scope()
 
         self._engine.start()
 
@@ -146,39 +159,89 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         central = QWidget()
-        root = QVBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        shell = QHBoxLayout(central)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        # ---- Top Persistent Console Bar ----
+        # ---- Left Spotify-Style Navigation Sidebar ----
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(208)
+        sb = QVBoxLayout(sidebar)
+        sb.setContentsMargins(12, 18, 12, 14)
+        sb.setSpacing(6)
+
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(4)
+        brand = QLabel("LumenDMX")
+        brand.setObjectName("AppBrand")
+        dot = QLabel("●")
+        dot.setObjectName("BrandDot")
+        brand_row.addWidget(brand)
+        brand_row.addWidget(dot)
+        brand_row.addStretch(1)
+        sb.addLayout(brand_row)
+
+        sub = QLabel("SLIDES TO DMX")
+        sub.setObjectName("BrandSub")
+        sb.addWidget(sub)
+        sb.addSpacing(16)
+
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self._nav_buttons: list[QPushButton] = []
+        nav_labels = [
+            "Slides && Deck",
+            "Analyzer && Zones",
+            "Fixtures / Patch",
+            "Output / DMX",
+            "Simple Desk",
+        ]
+        for idx, text in enumerate(nav_labels):
+            btn = QPushButton(text)
+            btn.setObjectName("NavBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            if idx == 0:
+                btn.setChecked(True)
+            self._nav_group.addButton(btn, idx)
+            self._nav_buttons.append(btn)
+            sb.addWidget(btn)
+
+        sb.addStretch(1)
+
+        preset_hdr = QLabel("SHOW PRESETS")
+        preset_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 1px; background: transparent;")
+        sb.addWidget(preset_hdr)
+        self._btn_load_proj = QPushButton("Load Preset...")
+        self._btn_save_proj = QPushButton("Save Preset...")
+        sb.addWidget(self._btn_load_proj)
+        sb.addWidget(self._btn_save_proj)
+
+        shell.addWidget(sidebar)
+
+        # ---- Main Content Area (Top Header Bar + Page Stack) ----
+        content = QWidget()
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+
         bar = QFrame()
         bar.setObjectName("ConsoleBar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(14, 8, 14, 8)
+        bl.setContentsMargins(18, 10, 18, 10)
         bl.setSpacing(10)
 
-        brand_col = QVBoxLayout()
-        brand_col.setSpacing(0)
-        brand = QLabel("LumenDMX")
-        brand.setObjectName("AppBrand")
-        sub = QLabel("VIDEO → DMX CONSOLE")
-        sub.setObjectName("BrandSub")
-        brand_col.addWidget(brand)
-        brand_col.addWidget(sub)
-        bl.addLayout(brand_col)
-
-        bl.addSpacing(14)
-
-        self._btn_load_proj = QPushButton("Load Preset")
-        self._btn_save_proj = QPushButton("Save Preset")
-        self._btn_quick_play = QPushButton("Play / Pause")
-        bl.addWidget(self._btn_load_proj)
-        bl.addWidget(self._btn_save_proj)
-        bl.addWidget(self._btn_quick_play)
-
+        self._page_title = QLabel(PAGE_TITLES[0])
+        self._page_title.setObjectName("PageTitle")
+        bl.addWidget(self._page_title)
         bl.addStretch(1)
 
-        self._status_pill = QLabel("Dry-Run")
+        self._btn_quick_play = QPushButton("Pause")
+        self._btn_quick_play.setObjectName("PrimaryBtn")
+        self._btn_quick_play.setMinimumWidth(84)
+
+        self._status_pill = QLabel("SLIDES · MOCK")
         self._status_pill.setObjectName("StatusPill")
         self._status_pill.setProperty("state", "ok")
 
@@ -188,42 +251,56 @@ class MainWindow(QMainWindow):
         self._btn_blackout = QPushButton("BLACKOUT")
         self._btn_blackout.setObjectName("BlackoutBtn")
         self._btn_blackout.setCheckable(True)
-        self._btn_blackout.setToolTip("Instant global DMX zero override (Ctrl+B)")
+        self._btn_blackout.setToolTip("Instant global DMX zero override (Ctrl+B / Cmd+B)")
 
+        bl.addWidget(self._btn_quick_play)
         bl.addWidget(self._status_pill)
         bl.addWidget(self._top_fps)
         bl.addWidget(self._btn_blackout)
-        root.addWidget(bar)
+        cl.addWidget(bar)
 
-        # ---- Tabbed Lighting Console Workspace ----
-        self.tabs = QTabWidget()
+        self.stack = QStackedWidget()
         self.slides_tab = SlidesTab(
             self._project.slides,
             auto_advance=self._project.auto_advance,
             sequence_loop=self._project.sequence_loop,
         )
-        self.video_tab = VideoTab(self._project.zones, self._project.look)
+        self.video_tab = VideoTab(
+            self._project.zones,
+            self._project.look,
+            fixtures=self._project.fixtures,
+        )
         self.fixtures_tab = FixturesTab(self._project.fixtures, self._project.zones)
         self.output_tab = OutputTab(self._project.output)
         self.simple_desk_tab = SimpleDeskTab(
             self._project.fixtures, self._project.manual_overrides
         )
 
-        self.tabs.addTab(self.slides_tab, "Slides && Deck")
-        self.tabs.addTab(self.video_tab, "Analyzer && Zones")
-        self.tabs.addTab(self.fixtures_tab, "Fixtures / Patch")
-        self.tabs.addTab(self.output_tab, "Output / USB-DMX")
-        self.tabs.addTab(self.simple_desk_tab, "Simple Desk")
-        root.addWidget(self.tabs, stretch=1)
+        self.stack.addWidget(self.slides_tab)
+        self.stack.addWidget(self.video_tab)
+        self.stack.addWidget(self.fixtures_tab)
+        self.stack.addWidget(self.output_tab)
+        self.stack.addWidget(self.simple_desk_tab)
+        cl.addWidget(self.stack, stretch=1)
 
+        shell.addWidget(content, stretch=1)
         self.setCentralWidget(central)
 
         status = QStatusBar()
-        status.showMessage("Ready — Click any slide to fire it live, edit colors/text on the right, or press ← / → to step cues.")
+        status.showMessage("Ready — Click any slide to fire it live, or open Analyzer & Zones to click zones, reshape circles, and assign lights.")
         self.setStatusBar(status)
 
+    def switch_page(self, index: int) -> None:
+        idx = max(0, min(self.stack.count() - 1, index))
+        self.stack.setCurrentIndex(idx)
+        self._page_title.setText(PAGE_TITLES[idx])
+        if 0 <= idx < len(self._nav_buttons):
+            self._nav_buttons[idx].setChecked(True)
+
     def _wire_signals(self) -> None:
-        # Top bar
+        self._nav_group.idClicked.connect(self.switch_page)
+
+        # Top bar & sidebar presets
         self._btn_load_proj.clicked.connect(self._load_project_dialog)
         self._btn_save_proj.clicked.connect(self._save_project_dialog)
         self._btn_quick_play.clicked.connect(self._on_play_toggled)
@@ -238,6 +315,7 @@ class MainWindow(QMainWindow):
         self.slides_tab.autoAdvanceChanged.connect(self._on_auto_advance_changed)
         self.slides_tab.loopChanged.connect(self._on_seq_loop_changed)
         self.slides_tab.useSlidesModeRequested.connect(self._on_use_slides_mode)
+        self.slides_tab.editSlideZonesRequested.connect(self._on_edit_slide_zones)
 
         # Video / Analyzer tab
         self.video_tab.openVideoRequested.connect(self._open_video_dialog)
@@ -250,6 +328,8 @@ class MainWindow(QMainWindow):
         self.video_tab.muteChanged.connect(self._on_mute_changed)
         self.video_tab.lookChanged.connect(self._on_look_changed)
         self.video_tab.zonesChanged.connect(self._on_zones_changed)
+        self.video_tab.fixtureZoneAssigned.connect(self._on_fixture_zone_assigned)
+        self.video_tab.slideZoneScopeToggled.connect(self._on_slide_zone_scope_toggled)
 
         # Fixtures tab
         self.fixtures_tab.fixturesChanged.connect(self._on_fixtures_changed)
@@ -282,19 +362,91 @@ class MainWindow(QMainWindow):
         )
 
     # ------------------------------------------------------------------
-    # Slots
+    # Per-Slide & Global Zone Routing Helpers
     # ------------------------------------------------------------------
 
-    # ---- ProPresenter Slide Deck Slots ----
+    def _ensure_slide_custom_zones(self, slide) -> None:
+        if not slide.custom_zones:
+            slide.custom_zones = [
+                Zone(z.id, z.name, z.x, z.y, z.w, z.h, z.feather, z.shape).clamped()
+                for z in self._project.zones
+            ]
+
+    def _sync_analyzer_zone_scope(self, snap=None) -> None:
+        if snap is None:
+            snap = self._engine.get_snapshot()
+        in_slides = self._project.source_mode == "slides"
+        idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index)) if self._project.slides else 0
+        if in_slides and self._project.slides:
+            sl = self._project.slides[idx]
+            if not sl.use_global_zones:
+                self._ensure_slide_custom_zones(sl)
+                self.video_tab.set_zone_scope(
+                    sl.custom_zones, using_global=False, slide_title=sl.title, in_slides_mode=True
+                )
+                return
+            self.video_tab.set_zone_scope(
+                self._project.zones, using_global=True, slide_title=sl.title, in_slides_mode=True
+            )
+            return
+
+        self.video_tab.set_zone_scope(
+            self._project.zones, using_global=True, slide_title="", in_slides_mode=False
+        )
+
+    # ------------------------------------------------------------------
+    # Slide Deck Slots
+    # ------------------------------------------------------------------
 
     def _on_slides_changed(self, slides: list) -> None:
+        for i, s in enumerate(slides):
+            if not s.use_global_zones and not s.custom_zones:
+                self._ensure_slide_custom_zones(s)
+                self.slides_tab.update_slide_zones(i, False, s.custom_zones)
         self._project.slides = slides
         self._engine.update_slides(slides)
+        self._sync_analyzer_zone_scope()
 
     def _on_slide_triggered(self, index: int) -> None:
         self._audio.pause()
         self._project.source_mode = "slides"
+        if 0 <= index < len(self._project.slides):
+            sl = self._project.slides[index]
+            if not sl.use_global_zones:
+                self._ensure_slide_custom_zones(sl)
+                self._engine.update_slides(self._project.slides)
         self._engine.go_to_slide(index, trigger_transition=True)
+        self._sync_analyzer_zone_scope()
+
+    def _on_edit_slide_zones(self, index: int) -> None:
+        if 0 <= index < len(self._project.slides):
+            sl = self._project.slides[index]
+            if not sl.use_global_zones:
+                self._ensure_slide_custom_zones(sl)
+            self._engine.update_slides(self._project.slides)
+            self._engine.go_to_slide(index, trigger_transition=True)
+            self._project.source_mode = "slides"
+            self.slides_tab.update_slide_zones(index, sl.use_global_zones, sl.custom_zones)
+            self.video_tab.set_zone_scope(
+                self._project.zones if sl.use_global_zones else sl.custom_zones,
+                using_global=sl.use_global_zones,
+                slide_title=sl.title,
+                in_slides_mode=True,
+            )
+        self.switch_page(1)
+
+    def _on_slide_zone_scope_toggled(self, use_global: bool) -> None:
+        if self._project.source_mode != "slides" or not self._project.slides:
+            return
+        snap = self._engine.get_snapshot()
+        idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index))
+        sl = self._project.slides[idx]
+        sl.use_global_zones = bool(use_global)
+        if not use_global:
+            self._ensure_slide_custom_zones(sl)
+        self._engine.update_slides(self._project.slides)
+        self.slides_tab.update_slide_zones(idx, sl.use_global_zones, sl.custom_zones)
+        self._sync_analyzer_zone_scope(snap)
 
     def _on_prev_slide(self) -> None:
         if self._project.source_mode != "slides":
@@ -318,7 +470,12 @@ class MainWindow(QMainWindow):
         self._audio.pause()
         self._project.source_mode = "slides"
         self._engine.set_source_mode("slides")
+        self._sync_analyzer_zone_scope()
         self.statusBar().showMessage("Live source switched to Slide Deck.")
+
+    # ------------------------------------------------------------------
+    # Video File & Analyzer Slots
+    # ------------------------------------------------------------------
 
     def _open_video_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -338,6 +495,7 @@ class MainWindow(QMainWindow):
             self._audio.load(path)
             self._audio.set_muted(self._project.muted)
             self._audio.set_speed(self._project.playback_speed)
+            self._sync_analyzer_zone_scope()
             self.statusBar().showMessage(f"Loaded video file: {Path(path).name}")
         else:
             self.statusBar().showMessage(err)
@@ -388,13 +546,32 @@ class MainWindow(QMainWindow):
         self._engine.update_look(look)
 
     def _on_zones_changed(self, zones: list) -> None:
-        self._project.zones = zones
-        self._engine.update_zones(zones)
-        self.fixtures_tab.set_zones(zones)
+        snap = self._engine.get_snapshot()
+        if self._project.source_mode == "slides" and self._project.slides:
+            idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index))
+            sl = self._project.slides[idx]
+            if not sl.use_global_zones:
+                sl.custom_zones = [z.clamped() for z in zones]
+                self._engine.update_slides(self._project.slides)
+                self.slides_tab.update_slide_zones(idx, False, sl.custom_zones)
+                return
+
+        self._project.zones = [z.clamped() for z in zones]
+        self._engine.update_zones(self._project.zones)
+        self.fixtures_tab.set_zones(self._project.zones)
+
+    def _on_fixture_zone_assigned(self, fixture_id: str, zone_id: object) -> None:
+        for fx in self._project.fixtures:
+            if fx.id == fixture_id:
+                fx.zone_id = str(zone_id) if zone_id is not None else None
+                break
+        self._engine.update_fixtures(self._project.fixtures)
+        self.fixtures_tab.apply_fixtures(self._project.fixtures)
 
     def _on_fixtures_changed(self, fixtures: list) -> None:
         self._project.fixtures = fixtures
         self._engine.update_fixtures(fixtures)
+        self.video_tab.set_fixtures(fixtures)
         self.simple_desk_tab.set_fixtures(fixtures)
 
     def _on_output_connect(self, settings) -> None:
@@ -427,7 +604,9 @@ class MainWindow(QMainWindow):
         self._btn_blackout.setChecked(active)
         self._btn_blackout.blockSignals(False)
         self.simple_desk_tab.sync_blackout(active)
-        self.statusBar().showMessage("BLACKOUT ACTIVE — All DMX output forced to 0." if active else "Blackout released.")
+        self.statusBar().showMessage(
+            "BLACKOUT ACTIVE — All DMX output forced to 0." if active else "Blackout released."
+        )
 
     # ------------------------------------------------------------------
     # JSON Presets
@@ -435,7 +614,6 @@ class MainWindow(QMainWindow):
 
     def _collect_project(self) -> ProjectConfig:
         self._project.slides = self.slides_tab.current_slides()
-        self._project.zones = self.video_tab.current_zones()
         self._project.look = self.video_tab.current_look()
         self._project.fixtures = self.fixtures_tab.current_fixtures()
         self._project.output = self.output_tab.current_settings()
@@ -476,12 +654,14 @@ class MainWindow(QMainWindow):
         self._project = cfg
         self.slides_tab.apply_config(cfg.slides, cfg.auto_advance, cfg.sequence_loop)
         self.video_tab.apply_config(cfg.zones, cfg.look, cfg.loop, cfg.playback_speed, cfg.muted)
+        self.video_tab.set_fixtures(cfg.fixtures)
         self.fixtures_tab.set_zones(cfg.zones)
         self.fixtures_tab.apply_fixtures(cfg.fixtures)
         self.output_tab.apply_settings(cfg.output)
         self.simple_desk_tab.set_fixtures(cfg.fixtures)
         self.simple_desk_tab.apply_overrides(cfg.manual_overrides)
         self._engine.apply_project(cfg)
+        self._sync_analyzer_zone_scope()
 
         if cfg.source_mode == "video_file" and cfg.video_path:
             if Path(cfg.video_path).exists():
@@ -502,12 +682,23 @@ class MainWindow(QMainWindow):
             self._last_loop_event = snap.looped_event
             self._audio.seek_ms(0)
 
+        # Keep Analyzer & Zones canvas synced when auto-advance steps onto a slide with custom zones
+        if (
+            snap.source_mode == "slides"
+            and (
+                snap.active_slide_index != self._last_synced_slide_idx
+                or snap.active_slide_using_global_zones != self._last_synced_using_global
+            )
+        ):
+            self._last_synced_slide_idx = snap.active_slide_index
+            self._last_synced_using_global = snap.active_slide_using_global_zones
+            self._sync_analyzer_zone_scope(snap)
+
         self.slides_tab.update_snapshot(snap)
         self.video_tab.update_snapshot(snap)
         self.output_tab.update_snapshot(snap)
         self.simple_desk_tab.update_snapshot(snap)
 
-        # Update top console status pill
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
         if snap.blackout:
             self._status_pill.setText("BLACKOUT")

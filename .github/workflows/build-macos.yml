@@ -97,12 +97,12 @@ jobs:
       - name: Publish DMG to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.2.0
+          TAG: v0.3.0
           FILE: LumenDMX-${{ matrix.label }}.dmg
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "LumenDMX $TAG — Slide Deck Sequencer" \
-              --notes "Added ProPresenter-style editable & sequentiable slides as the live video source feeding DMX lighting! Download the .dmg for your MacBook, open it, drag **LumenDMX** into **Applications**, and Right-Click → Open the first time." \
+            gh release create "$TAG" --title "LumenDMX $TAG — Spotify-Inspired UI & Per-Slide Zones" \
+              --notes "Minimalist Spotify-inspired UI, circular & rectangular zones with canvas fixture assignment + projected color preview, per-slide custom zones vs global zones, and hoverable info tooltips on every analysis slider." \
               --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber

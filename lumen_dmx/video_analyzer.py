@@ -169,8 +169,9 @@ class VideoAnalyzer:
     def _get_zone_mask(self, zone: Zone, height: int, width: int) -> np.ndarray:
         """Build or fetch a normalized soft-edged 2D weight mask for a zone.
 
-        Using a feathered cosine/Gaussian-like falloff prevents sudden color jumps
-        when bright objects cross a hard box boundary.
+        Supports both `rect` (separable box falloff) and `circle` (radial elliptical
+        spotlight falloff). Using a feathered cosine taper prevents sudden color
+        jumps when bright objects cross a zone boundary.
         """
         z = zone.clamped()
         key = (
@@ -179,6 +180,7 @@ class VideoAnalyzer:
             round(z.w, 3),
             round(z.h, 3),
             round(z.feather, 3),
+            z.shape,
             height,
             width,
         )
@@ -198,27 +200,34 @@ class VideoAnalyzer:
         half_w = max(0.025, z.w * 0.5)
         half_h = max(0.025, z.h * 0.5)
 
-        if z.feather <= 0.01:
-            mask = (
-                (xx >= z.x) & (xx <= z.x + z.w) & (yy >= z.y) & (yy <= z.y + z.h)
-            ).astype(np.float32)
+        dx = np.abs(xx - cx) / half_w
+        dy = np.abs(yy - cy) / half_h
+
+        if z.shape == "circle":
+            dist = np.sqrt(dx * dx + dy * dy)
+            if z.feather <= 0.01:
+                mask = (dist <= 1.0).astype(np.float32)
+            else:
+                inner = max(0.0, 1.0 - z.feather)
+                outer = 1.0 + z.feather * 0.40
+                w_rad = np.clip((outer - dist) / max(1e-4, outer - inner), 0.0, 1.0)
+                mask = (0.5 - 0.5 * np.cos(w_rad * np.pi)).astype(np.float32)
         else:
-            # Normalized elliptical/box distance blended for a pleasing soft spotlight feel.
-            dx = np.abs(xx - cx) / half_w
-            dy = np.abs(yy - cy) / half_h
-            # Smooth box falloff: flat inside (1 - feather), cosine taper past edge.
-            inner = max(0.0, 1.0 - z.feather)
-            outer = 1.0 + z.feather * 0.45
-            wx = np.clip((outer - dx) / max(1e-4, outer - inner), 0.0, 1.0)
-            wy = np.clip((outer - dy) / max(1e-4, outer - inner), 0.0, 1.0)
-            # Raised-cosine shaping creates a smooth C1 gradient with zero hard corners.
-            wx = 0.5 - 0.5 * np.cos(wx * np.pi)
-            wy = 0.5 - 0.5 * np.cos(wy * np.pi)
-            mask = (wx * wy).astype(np.float32)
+            if z.feather <= 0.01:
+                mask = (
+                    (xx >= z.x) & (xx <= z.x + z.w) & (yy >= z.y) & (yy <= z.y + z.h)
+                ).astype(np.float32)
+            else:
+                inner = max(0.0, 1.0 - z.feather)
+                outer = 1.0 + z.feather * 0.45
+                wx = np.clip((outer - dx) / max(1e-4, outer - inner), 0.0, 1.0)
+                wy = np.clip((outer - dy) / max(1e-4, outer - inner), 0.0, 1.0)
+                wx = 0.5 - 0.5 * np.cos(wx * np.pi)
+                wy = 0.5 - 0.5 * np.cos(wy * np.pi)
+                mask = (wx * wy).astype(np.float32)
 
         total = float(mask.sum())
         if total <= 1e-6:
-            # Guarantee non-empty mask even for tiny boxes.
             px = min(width - 1, max(0, int(cx * width)))
             py = min(height - 1, max(0, int(cy * height)))
             mask = np.zeros((height, width), dtype=np.float32)

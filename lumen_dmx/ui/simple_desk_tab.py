@@ -182,7 +182,7 @@ class SimpleDeskTab(QWidget):
         bank_frame = QFrame()
         bank_frame.setObjectName("DeskBank")
         bank_frame.setStyleSheet(
-            "QFrame#DeskBank { background-color: #171b22; border: 1px solid #282e3b; border-radius: 6px; }"
+            "QFrame#DeskBank { background-color: #181818; border: 1px solid #262626; border-radius: 8px; }"
         )
         bank_lay = QHBoxLayout(bank_frame)
         bank_lay.setContentsMargins(8, 10, 8, 10)

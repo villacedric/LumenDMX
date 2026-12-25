@@ -360,3 +360,41 @@ def test_engine_slide_deck_sequencing() -> None:
         assert engine.get_snapshot().active_slide_index == 3
     finally:
         engine.stop()
+
+
+def test_circle_zone_and_per_slide_custom_zones(tmp_path: Path) -> None:
+    analyzer = VideoAnalyzer()
+    # Center circle red, outer corners blue (BGR)
+    frame = np.full((180, 320, 3), (255, 0, 0), dtype=np.uint8)
+    frame[50:130, 110:210] = (0, 0, 255)
+    c_zone = Zone(id="zc", name="Spot", x=0.34, y=0.28, w=0.32, h=0.44, feather=0.1, shape="circle")
+    analysis = analyzer.analyze_frame(frame, zones=[c_zone], dominant_count=2)
+    assert analysis.zone_colors["zc"][0] > 0.85
+    assert analysis.zone_colors["zc"][2] < 0.15
+
+    # Per-slide custom zone persistence & engine routing
+    proj = default_project()
+    proj.slides[0].use_global_zones = False
+    proj.slides[0].custom_zones = [
+        Zone(id="zone_1", name="Custom Circle", x=0.25, y=0.25, w=0.5, h=0.5, feather=0.2, shape="circle")
+    ]
+    preset_path = tmp_path / "custom_zones.json"
+    proj.save_json(preset_path)
+    loaded = ProjectConfig.load_json(preset_path)
+    assert loaded.slides[0].use_global_zones is False
+    assert loaded.slides[0].custom_zones[0].shape == "circle"
+
+    engine = LightingEngine(loaded)
+    engine.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        snap = engine.get_snapshot()
+        while time.monotonic() < deadline:
+            snap = engine.get_snapshot()
+            if snap.active_zones and snap.active_zones[0].name == "Custom Circle":
+                break
+            time.sleep(0.03)
+        assert snap.active_slide_using_global_zones is False
+        assert snap.active_zones[0].shape == "circle"
+    finally:
+        engine.stop()

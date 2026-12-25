@@ -1,4 +1,4 @@
-"""Custom visual preview widgets: zone overlay canvas, dominant palette bar, fixture swatches, DMX grid."""
+"""Custom visual preview widgets: intuitive zone canvas, palette strip, fixture swatches, DMX grid."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from ..models import Zone
 
 
 class VideoZoneCanvas(QWidget):
-    """Displays the live video frame with subtle, draggable/resizable zone overlays."""
+    """Displays the live frame with intuitive draggable/resizable rect & circle zones."""
 
     zonesChanged = Signal(list)  # Emits updated list[Zone]
     zoneSelected = Signal(str)  # Emits selected zone ID
@@ -31,6 +31,7 @@ class VideoZoneCanvas(QWidget):
         self._qimage: QImage | None = None
         self._zones: list[Zone] = []
         self._zone_colors: dict[str, tuple[float, float, float]] = {}
+        self._zone_fixtures: dict[str, list[str]] = {}
         self._show_overlays: bool = True
         self._selected_zone_id: str | None = None
 
@@ -47,7 +48,6 @@ class VideoZoneCanvas(QWidget):
         else:
             h, w, ch = rgb_frame.shape
             bytes_per_line = ch * w
-            # Copy to decouple QImage lifetime from engine buffer swaps.
             self._qimage = QImage(
                 rgb_frame.data, w, h, bytes_per_line, QImage.Format.Format_RGB888
             ).copy()
@@ -59,6 +59,10 @@ class VideoZoneCanvas(QWidget):
 
     def set_zone_colors(self, colors: dict[str, tuple[float, float, float]]) -> None:
         self._zone_colors = colors
+        self.update()
+
+    def set_zone_fixtures(self, mapping: dict[str, list[str]]) -> None:
+        self._zone_fixtures = mapping
         self.update()
 
     def set_show_overlays(self, show: bool) -> None:
@@ -94,6 +98,29 @@ class VideoZoneCanvas(QWidget):
             zone.h * vrect.height(),
         )
 
+    def _hit_zone(self, zone: Zone, zr: QRectF, pos: QPointF) -> bool:
+        if not zr.contains(pos):
+            return False
+        if zone.shape == "circle":
+            cx = zr.center().x()
+            cy = zr.center().y()
+            rx = max(1.0, zr.width() * 0.5)
+            ry = max(1.0, zr.height() * 0.5)
+            nx = (pos.x() - cx) / rx
+            ny = (pos.y() - cy) / ry
+            return (nx * nx + ny * ny) <= 1.08
+        return True
+
+    def _grip_rect(self, zone: Zone, zr: QRectF) -> QRectF:
+        if zone.shape == "circle":
+            # Place handle neatly along the bottom-right rim of the bounding box
+            gx = zr.right() - self.HANDLE_SIZE
+            gy = zr.bottom() - self.HANDLE_SIZE
+        else:
+            gx = zr.right() - self.HANDLE_SIZE
+            gy = zr.bottom() - self.HANDLE_SIZE
+        return QRectF(gx, gy, self.HANDLE_SIZE, self.HANDLE_SIZE)
+
     def _to_norm(self, pos: QPointF) -> tuple[float, float]:
         vr = self._video_rect
         if vr.width() <= 1.0 or vr.height() <= 1.0:
@@ -105,7 +132,7 @@ class VideoZoneCanvas(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#0c0e13"))
+        painter.fillRect(self.rect(), QColor("#0a0a0a"))
 
         vrect = self._compute_video_rect()
         self._video_rect = vrect
@@ -113,27 +140,27 @@ class VideoZoneCanvas(QWidget):
         if self._qimage is not None and not self._qimage.isNull():
             painter.drawImage(vrect, self._qimage)
         else:
-            painter.fillRect(vrect, QColor("#151922"))
-            painter.setPen(QPen(QColor("#38bdf8"), 1.5, Qt.PenStyle.DashLine))
-            painter.drawRoundedRect(vrect.adjusted(10, 10, -10, -10), 10, 10)
-            painter.setPen(QColor("#e2e8f0"))
+            painter.fillRect(vrect, QColor("#181818"))
+            painter.setPen(QPen(QColor("#1db954"), 1.5, Qt.PenStyle.DashLine))
+            painter.drawRoundedRect(vrect.adjusted(10, 10, -10, -10), 12, 12)
+            painter.setPen(QColor("#ffffff"))
             f = QFont(self.font())
-            f.setPointSize(13)
+            f.setPointSize(14)
             f.setBold(True)
             painter.setFont(f)
             painter.drawText(
                 vrect.adjusted(20, -24, -20, -24),
                 Qt.AlignmentFlag.AlignCenter,
-                "Welcome to LumenDMX",
+                "Drop a video or switch to Slides & Deck",
             )
-            painter.setPen(QColor("#94a3b8"))
+            painter.setPen(QColor("#b3b3b3"))
             f2 = QFont(self.font())
             f2.setPointSize(10)
             painter.setFont(f2)
             painter.drawText(
                 vrect.adjusted(20, 26, -20, 26),
                 Qt.AlignmentFlag.AlignCenter,
-                "Drag & drop a video file here, click to browse,\nor press 'Demo Video' below to preview instantly",
+                "Drag & drop an MP4/MOV file here, click to browse,\nor press 'Demo Video' below to test immediately",
             )
 
         if not self._show_overlays or not self._zones:
@@ -143,51 +170,89 @@ class VideoZoneCanvas(QWidget):
         label_font = QFont(self.font())
         label_font.setPointSize(9)
         label_font.setBold(True)
-        painter.setFont(label_font)
+        sub_font = QFont(self.font())
+        sub_font.setPointSize(8)
 
         for zone in self._zones:
             zr = self._zone_rect(zone, vrect)
             selected = zone.id == self._selected_zone_id
-            col_f = self._zone_colors.get(zone.id, (0.22, 0.74, 0.97))
+            col_f = self._zone_colors.get(zone.id, (0.11, 0.73, 0.33))
             sampled = QColor(
-                int(col_f[0] * 255),
-                int(col_f[1] * 255),
-                int(col_f[2] * 255),
+                int(max(0.0, min(1.0, col_f[0])) * 255),
+                int(max(0.0, min(1.0, col_f[1])) * 255),
+                int(max(0.0, min(1.0, col_f[2])) * 255),
             )
 
-            # Subtle tinted fill reflecting the sampled zone color
+            # Projected color fill inside the zone shape
             fill = QColor(sampled)
-            fill.setAlpha(42 if selected else 26)
-            painter.fillRect(zr, fill)
+            fill.setAlpha(68 if selected else 32)
+            painter.setBrush(fill)
 
-            border_color = QColor("#38bdf8") if selected else QColor(226, 232, 240, 170)
-            pen = QPen(border_color, 2.0 if selected else 1.25, Qt.PenStyle.DashLine if not selected else Qt.PenStyle.SolidLine)
-            painter.setPen(pen)
-            painter.drawRoundedRect(zr, 4, 4)
-
-            # Top-left pill label + live sampled swatch dot
-            pill_w = min(zr.width() - 6, max(54.0, len(zone.name) * 6.8 + 26.0))
-            pill = QRectF(zr.x() + 4, zr.y() + 4, pill_w, 18)
-            painter.fillRect(pill, QColor(12, 15, 20, 195))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(sampled)
-            painter.drawEllipse(QRectF(pill.x() + 4, pill.y() + 4, 10, 10))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QColor("#f1f5f9"))
-            painter.drawText(
-                pill.adjusted(18, 0, -2, 0),
-                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                zone.name,
+            border_color = QColor("#1db954") if selected else QColor(255, 255, 255, 175)
+            pen = QPen(
+                border_color,
+                2.4 if selected else 1.25,
+                Qt.PenStyle.SolidLine if selected else Qt.PenStyle.DashLine,
             )
+            painter.setPen(pen)
+
+            if zone.shape == "circle":
+                painter.drawEllipse(zr)
+            else:
+                painter.drawRoundedRect(zr, 8, 8)
+
+            # Selected zone: subtle dashed bounding hint for circle resize handle
+            if selected and zone.shape == "circle":
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(29, 185, 84, 90), 1.0, Qt.PenStyle.DotLine))
+                painter.drawRect(zr)
+
+            # Top label pill (centered at top for circles, top-left for rectangles)
+            fx_names = self._zone_fixtures.get(zone.id, [])
+            label_str = zone.name
+            if fx_names:
+                label_str += f" ({len(fx_names)})"
+
+            pill_w = min(zr.width() - 8, max(64.0, len(label_str) * 6.8 + 30.0))
+            if zone.shape == "circle":
+                pill_x = zr.center().x() - pill_w * 0.5
+                pill_y = max(vrect.top() + 4, zr.top() + 8)
+            else:
+                pill_x = zr.x() + 6
+                pill_y = zr.y() + 6
+            pill = QRectF(pill_x, pill_y, pill_w, 20)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(18, 18, 18, 220))
+            painter.drawRoundedRect(pill, 10, 10)
+
+            # Projected color dot inside pill
+            painter.setBrush(sampled)
+            painter.drawEllipse(QRectF(pill.x() + 5, pill.y() + 5, 10, 10))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setFont(label_font)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(
+                pill.adjusted(19, 0, -5, 0),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                label_str,
+            )
+
+            # Selected zone projected-color preview chip at bottom-center
+            if selected and zr.height() >= 70 and zr.width() >= 90:
+                chip = QRectF(zr.center().x() - 38, zr.bottom() - 26, 76, 18)
+                painter.setPen(QPen(QColor(255, 255, 255, 140), 1.0))
+                painter.setBrush(sampled)
+                painter.drawRoundedRect(chip, 9, 9)
+                luma = 0.2126 * col_f[0] + 0.7152 * col_f[1] + 0.0722 * col_f[2]
+                painter.setFont(sub_font)
+                painter.setPen(QColor("#000000") if luma > 0.55 else QColor("#ffffff"))
+                painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, sampled.name().upper())
 
             # Bottom-right resize grip
-            grip = QRectF(
-                zr.right() - self.HANDLE_SIZE,
-                zr.bottom() - self.HANDLE_SIZE,
-                self.HANDLE_SIZE,
-                self.HANDLE_SIZE,
-            )
-            painter.fillRect(grip, border_color)
+            grip = self._grip_rect(zone, zr)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(border_color)
+            painter.drawRoundedRect(grip, 3, 3)
 
         painter.end()
 
@@ -203,12 +268,7 @@ class VideoZoneCanvas(QWidget):
         for idx in range(len(self._zones) - 1, -1, -1):
             zone = self._zones[idx]
             zr = self._zone_rect(zone, self._video_rect)
-            grip = QRectF(
-                zr.right() - self.HANDLE_SIZE - 4,
-                zr.bottom() - self.HANDLE_SIZE - 4,
-                self.HANDLE_SIZE + 8,
-                self.HANDLE_SIZE + 8,
-            )
+            grip = self._grip_rect(zone, zr).adjusted(-5, -5, 5, 5)
             if grip.contains(pos):
                 self._selected_zone_id = zone.id
                 self._drag_mode = "resize"
@@ -218,7 +278,7 @@ class VideoZoneCanvas(QWidget):
                 self.zoneSelected.emit(zone.id)
                 self.update()
                 return
-            if zr.contains(pos):
+            if self._hit_zone(zone, zr, pos):
                 self._selected_zone_id = zone.id
                 self._drag_mode = "move"
                 self._drag_zone_idx = idx
@@ -231,21 +291,15 @@ class VideoZoneCanvas(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         pos = event.position()
         if self._drag_mode is None or self._drag_orig_zone is None or self._drag_zone_idx < 0:
-            # Hover cursor feedback
             cursor = Qt.CursorShape.ArrowCursor
             if self._show_overlays:
                 for zone in reversed(self._zones):
                     zr = self._zone_rect(zone, self._video_rect)
-                    grip = QRectF(
-                        zr.right() - self.HANDLE_SIZE - 4,
-                        zr.bottom() - self.HANDLE_SIZE - 4,
-                        self.HANDLE_SIZE + 8,
-                        self.HANDLE_SIZE + 8,
-                    )
+                    grip = self._grip_rect(zone, zr).adjusted(-5, -5, 5, 5)
                     if grip.contains(pos):
                         cursor = Qt.CursorShape.SizeFDiagCursor
                         break
-                    if zr.contains(pos):
+                    if self._hit_zone(zone, zr, pos):
                         cursor = Qt.CursorShape.OpenHandCursor
                         break
             self.setCursor(cursor)
@@ -267,6 +321,7 @@ class VideoZoneCanvas(QWidget):
                 w=orig.w,
                 h=orig.h,
                 feather=orig.feather,
+                shape=orig.shape,
             ).clamped()
         else:
             self.setCursor(Qt.CursorShape.SizeFDiagCursor)
@@ -278,6 +333,7 @@ class VideoZoneCanvas(QWidget):
                 w=max(0.08, orig.w + dx),
                 h=max(0.08, orig.h + dy),
                 feather=orig.feather,
+                shape=orig.shape,
             ).clamped()
 
         self._zones[self._drag_zone_idx] = new_z
@@ -308,11 +364,11 @@ class VideoZoneCanvas(QWidget):
 
 
 class DominantPaletteBar(QWidget):
-    """Proportional horizontal swatch strip displaying extracted dominant frame colors."""
+    """Minimalist pill swatch strip displaying extracted dominant frame colors."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedHeight(32)
+        self.setFixedHeight(30)
         self._colors: list[tuple[float, float, float]] = []
         self._weights: list[float] = []
 
@@ -329,12 +385,12 @@ class DominantPaletteBar(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self.rect().adjusted(0, 0, -1, -1)
-        painter.fillRect(rect, QColor("#11141a"))
-        painter.setPen(QColor("#2b3140"))
-        painter.drawRect(rect)
+        painter.setBrush(QColor("#181818"))
+        painter.setPen(QColor("#282828"))
+        painter.drawRoundedRect(rect, 6, 6)
 
         if not self._colors:
-            painter.setPen(QColor("#64748b"))
+            painter.setPen(QColor("#727272"))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Dominant Palette (awaiting frame)")
             painter.end()
             return
@@ -360,12 +416,12 @@ class DominantPaletteBar(QWidget):
             painter.fillRect(seg, qcol)
 
             luma = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
-            painter.setPen(QColor("#0f172a") if luma > 0.56 else QColor("#f8fafc"))
+            painter.setPen(QColor("#000000") if luma > 0.56 else QColor("#ffffff"))
             if seg_w >= 46:
                 painter.drawText(
                     seg,
                     Qt.AlignmentFlag.AlignCenter,
-                    f"#{idx + 1} {int(w_frac * 100)}%",
+                    f"#{idx + 1} · {int(w_frac * 100)}%",
                 )
             x += seg_w
 
@@ -373,11 +429,11 @@ class DominantPaletteBar(QWidget):
 
 
 class FixtureSwatchMonitor(QWidget):
-    """Real-time stage-wash swatch cards showing live DMX output per fixture."""
+    """Minimalist Spotify-card style fixture monitor showing live DMX output."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(88)
+        self.setMinimumHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._swatches: list[FixtureOutputState] = []
 
@@ -388,21 +444,21 @@ class FixtureSwatchMonitor(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#101318"))
-        painter.setPen(QColor("#282e3b"))
-        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 5, 5)
+        painter.setBrush(QColor("#181818"))
+        painter.setPen(QColor("#262626"))
+        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
 
         if not self._swatches:
-            painter.setPen(QColor("#64748b"))
+            painter.setPen(QColor("#727272"))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No fixtures patched")
             painter.end()
             return
 
         n = len(self._swatches)
         pad = 8.0
-        gap = 6.0
+        gap = 8.0
         avail_w = max(40.0, float(self.width()) - pad * 2.0 - gap * (n - 1))
-        card_w = min(160.0, max(52.0, avail_w / n))
+        card_w = min(172.0, max(54.0, avail_w / n))
         card_h = float(self.height()) - pad * 2.0
         start_x = pad + max(0.0, (avail_w - card_w * n) * 0.5)
 
@@ -417,22 +473,21 @@ class FixtureSwatchMonitor(QWidget):
             if cx + card_w > self.width() - 4:
                 break
             card = QRectF(cx, pad, card_w, card_h)
-            painter.fillRect(card, QColor("#181c24"))
-            painter.setPen(QColor("#2f3747"))
-            painter.drawRoundedRect(card, 5, 5)
+            painter.setBrush(QColor("#202020"))
+            painter.setPen(QColor("#2d2d2d"))
+            painter.drawRoundedRect(card, 7, 7)
 
-            # Live color beam swatch
-            lamp_rect = QRectF(cx + 8, pad + 6, card_w - 16, card_h - 38)
+            lamp_rect = QRectF(cx + 8, pad + 7, card_w - 16, card_h - 40)
             rgb = QColor(sw.r, sw.g, sw.b)
-            # Soft glow halo when lit
             if sw.r + sw.g + sw.b > 30:
-                glow = QColor(sw.r, sw.g, sw.b, 55)
-                painter.fillRect(lamp_rect.adjusted(-3, -3, 3, 3), glow)
+                glow = QColor(sw.r, sw.g, sw.b, 50)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(glow)
+                painter.drawRoundedRect(lamp_rect.adjusted(-2, -2, 2, 2), 6, 6)
             painter.setBrush(rgb)
-            painter.setPen(QColor("#334155"))
-            painter.drawRoundedRect(lamp_rect, 4, 4)
+            painter.setPen(QColor("#333333"))
+            painter.drawRoundedRect(lamp_rect, 5, 5)
 
-            # Tiny W / A indicator chips inside top-right if active
             if sw.w > 2 or sw.a > 2:
                 painter.setFont(meta_f)
                 badge_text = ""
@@ -440,26 +495,26 @@ class FixtureSwatchMonitor(QWidget):
                     badge_text += f"W{sw.w} "
                 if sw.a > 2:
                     badge_text += f"A{sw.a}"
-                painter.setPen(QColor("#f8fafc") if (sw.r + sw.g + sw.b) < 380 else QColor("#0f172a"))
+                painter.setPen(QColor("#ffffff") if (sw.r + sw.g + sw.b) < 380 else QColor("#000000"))
                 painter.drawText(
-                    lamp_rect.adjusted(2, 2, -3, -2),
+                    lamp_rect.adjusted(2, 2, -4, -2),
                     Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
                     badge_text.strip(),
                 )
 
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setFont(title_f)
-            painter.setPen(QColor("#e2e8f0"))
+            painter.setPen(QColor("#ffffff"))
             painter.drawText(
-                QRectF(cx + 4, card.bottom() - 30, card_w - 8, 15),
+                QRectF(cx + 4, card.bottom() - 31, card_w - 8, 15),
                 Qt.AlignmentFlag.AlignCenter,
-                sw.name[:14],
+                sw.name[:15],
             )
             painter.setFont(meta_f)
-            painter.setPen(QColor("#94a3b8"))
+            painter.setPen(QColor("#b3b3b3"))
             pct = int(round((sw.dimmer / 255.0) * 100))
             painter.drawText(
-                QRectF(cx + 4, card.bottom() - 16, card_w - 8, 14),
+                QRectF(cx + 4, card.bottom() - 17, card_w - 8, 14),
                 Qt.AlignmentFlag.AlignCenter,
                 f"U{sw.universe}:{sw.address:03d} · {pct}%",
             )
@@ -485,7 +540,7 @@ class DMXUniverseGrid(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#0f1218"))
+        painter.fillRect(self.rect(), QColor("#121212"))
         w = float(self.width())
         h = float(self.height())
         cell_w = w / self.COLS
@@ -497,14 +552,14 @@ class DMXUniverseGrid(QWidget):
             c = ch % self.COLS
             rect = QRectF(c * cell_w + 1, r * cell_h + 1, max(1.0, cell_w - 2), max(1.0, cell_h - 2))
             if val == 0:
-                color = QColor("#1a1f29")
+                color = QColor("#1d1d1d")
             else:
-                # Cool slate -> electric cyan brightness ramp
                 t = val / 255.0
+                # Spotify emerald brightness ramp
                 color = QColor(
-                    int(20 + 40 * t),
-                    int(50 + 150 * t),
-                    int(80 + 170 * t),
+                    int(16 + 15 * t),
+                    int(55 + 145 * t),
+                    int(35 + 65 * t),
                 )
             painter.fillRect(rect, color)
         painter.end()

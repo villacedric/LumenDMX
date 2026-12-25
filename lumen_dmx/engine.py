@@ -60,6 +60,8 @@ class EngineSnapshot:
     slide_duration_s: float = 0.0
     slide_playing: bool = True
     auto_advance: bool = True
+    active_slide_using_global_zones: bool = True
+    active_zones: list[Zone] = field(default_factory=list)
     position_frame: int = 0
     frame_count: int = 0
     position_s: float = 0.0
@@ -401,8 +403,15 @@ class LightingEngine:
         output_fps: float,
     ) -> None:
         active_dur = 0.0
+        using_global = True
+        active_zones = [z.clamped() for z in self._zones]
         if self._slides and 0 <= self._active_slide_index < len(self._slides):
-            active_dur = float(self._slides[self._active_slide_index].duration_s)
+            sl = self._slides[self._active_slide_index]
+            active_dur = float(sl.duration_s)
+            if self._source_mode == "slides":
+                using_global = bool(sl.use_global_zones)
+                if not using_global and sl.custom_zones:
+                    active_zones = [z.clamped() for z in sl.custom_zones]
 
         is_playing = self._slide_playing if self._source_mode == "slides" else self._playing
         snap = EngineSnapshot(
@@ -417,6 +426,8 @@ class LightingEngine:
             slide_duration_s=active_dur,
             slide_playing=self._slide_playing,
             auto_advance=self._auto_advance,
+            active_slide_using_global_zones=using_global,
+            active_zones=active_zones,
             position_frame=self._analyzer.position_frame,
             frame_count=self._analyzer.frame_count,
             position_s=self._analyzer.position_s,
@@ -535,9 +546,16 @@ class LightingEngine:
                 source_mode = self._source_mode
 
                 if source_mode == "slides":
+                    prev_idx = self._active_slide_index
                     new_frame_ready = self._step_slides_locked(dt, speed)
+                    if self._active_slide_index != prev_idx:
+                        force_reanalyze = True
                     last_video_time = now
                     video_accum = 0.0
+                    if self._slides and 0 <= self._active_slide_index < len(self._slides):
+                        active_sl = self._slides[self._active_slide_index]
+                        if not active_sl.use_global_zones and active_sl.custom_zones:
+                            zones = [z.clamped() for z in active_sl.custom_zones]
                 else:
                     # Handle scrub/seek immediately
                     if pending_seek is not None and self._analyzer.is_open:
