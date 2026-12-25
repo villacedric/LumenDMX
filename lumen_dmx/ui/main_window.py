@@ -1,4 +1,4 @@
-"""Main lighting-console window with sidebar navigation, per-slide zones & analysis, Slides save/load, and state persistence."""
+"""Main lighting-console window with top-bar navigation, per-slide zones & analysis, Slides save/load, and state persistence."""
 
 from __future__ import annotations
 
@@ -121,13 +121,26 @@ class _OptionalAudioPlayer:
             pass
 
 
-PAGE_TITLES: list[str] = [
-    "Slides & Deck",
-    "Analyzer & Zones",
+NAV_LABELS: list[str] = [
+    "Slides && Deck",
+    "Analyzer && Zones",
     "Fixtures / Patch",
-    "Output / USB-DMX",
+    "Output / DMX",
     "Simple Desk",
 ]
+
+_TOP_NAV_QSS = """
+QFrame#TopNav { background: #000000; border: none; border-bottom: 1px solid #242424; }
+QFrame#TopNav QLabel { background: transparent; }
+QFrame#TopNav QPushButton#TopNavBtn {
+    background: transparent; color: #b3b3b3; border: none; border-radius: 0;
+    border-top: 3px solid transparent; border-bottom: 3px solid transparent;
+    padding: 0 14px; font-size: 12px; font-weight: 600;
+}
+QFrame#TopNav QPushButton#TopNavBtn:hover { color: #ffffff; background: #141414; }
+QFrame#TopNav QPushButton#TopNavBtn:focus { background: #1f1f1f; }
+QFrame#TopNav QPushButton#TopNavBtn:checked { color: #ffffff; border-bottom-color: #1db954; }
+"""
 
 
 class MainWindow(QMainWindow):
@@ -190,85 +203,63 @@ class MainWindow(QMainWindow):
         ):
             self._load_video_path(self._project.video_path)
 
-    def _build_ui(self) -> None:
-        central = QWidget()
-        shell = QHBoxLayout(central)
-        shell.setContentsMargins(0, 0, 0, 0)
-        shell.setSpacing(0)
+    def _build_top_nav(self) -> QFrame:
+        nav = QFrame()
+        nav.setObjectName("TopNav")
+        nav.setFixedHeight(56)
+        nav.setStyleSheet(_TOP_NAV_QSS)
+        row = QHBoxLayout(nav)
+        row.setContentsMargins(18, 0, 18, 0)
+        row.setSpacing(2)
 
-        # ---- Left Spotify-Style Navigation Sidebar ----
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(208)
-        sb = QVBoxLayout(sidebar)
-        sb.setContentsMargins(12, 18, 12, 14)
-        sb.setSpacing(6)
-
-        brand_row = QHBoxLayout()
-        brand_row.setSpacing(4)
         brand = QLabel("LumenDMX")
         brand.setObjectName("AppBrand")
+        brand.setToolTip("Slides to DMX")
         dot = QLabel("●")
         dot.setObjectName("BrandDot")
-        brand_row.addWidget(brand)
-        brand_row.addWidget(dot)
-        brand_row.addStretch(1)
-        sb.addLayout(brand_row)
-
-        sub = QLabel("SLIDES TO DMX")
-        sub.setObjectName("BrandSub")
-        sb.addWidget(sub)
-        sb.addSpacing(16)
+        row.addWidget(brand)
+        row.addSpacing(2)
+        row.addWidget(dot)
+        row.addSpacing(20)
 
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self._nav_buttons: list[QPushButton] = []
-        nav_labels = [
-            "Slides && Deck",
-            "Analyzer && Zones",
-            "Fixtures / Patch",
-            "Output / DMX",
-            "Simple Desk",
-        ]
-        for idx, text in enumerate(nav_labels):
+        for idx, text in enumerate(NAV_LABELS):
             btn = QPushButton(text)
-            btn.setObjectName("NavBtn")
+            btn.setObjectName("TopNavBtn")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            if idx == 0:
-                btn.setChecked(True)
+            btn.setFixedHeight(55)
+            btn.setChecked(idx == 0)
             self._nav_group.addButton(btn, idx)
             self._nav_buttons.append(btn)
-            sb.addWidget(btn)
+            row.addWidget(btn)
 
-        sb.addStretch(1)
+        row.addStretch(1)
 
-        slides_hdr = QLabel("SAVED SLIDES")
-        slides_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 1px; background: transparent;")
-        sb.addWidget(slides_hdr)
         self._btn_load_slides = QPushButton("Load Slides...")
         self._btn_save_slides = QPushButton("Save Slides...")
-        sb.addWidget(self._btn_load_slides)
-        sb.addWidget(self._btn_save_slides)
+        row.addWidget(self._btn_load_slides)
+        row.addSpacing(6)
+        row.addWidget(self._btn_save_slides)
+        return nav
 
-        shell.addWidget(sidebar)
+    def _build_ui(self) -> None:
+        central = QWidget()
+        shell = QVBoxLayout(central)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
 
-        # ---- Main Content Area (Top Header Bar + Page Stack) ----
-        content = QWidget()
-        cl = QVBoxLayout(content)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(0)
+        # ---- Top Navigation Bar ----
+        shell.addWidget(self._build_top_nav())
 
+        # ---- Transport / Status Bar ----
         bar = QFrame()
         bar.setObjectName("ConsoleBar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(18, 10, 18, 10)
+        bl.setContentsMargins(18, 8, 18, 8)
         bl.setSpacing(10)
-
-        self._page_title = QLabel(PAGE_TITLES[0])
-        self._page_title.setObjectName("PageTitle")
-        bl.addWidget(self._page_title)
-        bl.addStretch(1)
 
         self._btn_quick_play = QPushButton("Pause")
         self._btn_quick_play.setObjectName("PrimaryBtn")
@@ -291,10 +282,11 @@ class MainWindow(QMainWindow):
         self._btn_blackout.setToolTip("Instant global DMX zero override (Ctrl+B / Cmd+B)")
 
         bl.addWidget(self._btn_quick_play)
+        bl.addStretch(1)
         bl.addWidget(self._status_pill)
         bl.addWidget(self._top_fps)
         bl.addWidget(self._btn_blackout)
-        cl.addWidget(bar)
+        shell.addWidget(bar)
 
         self.stack = QStackedWidget()
         self.slides_tab = SlidesTab(
@@ -325,9 +317,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.fixtures_tab)
         self.stack.addWidget(self.output_tab)
         self.stack.addWidget(self.simple_desk_tab)
-        cl.addWidget(self.stack, stretch=1)
-
-        shell.addWidget(content, stretch=1)
+        shell.addWidget(self.stack, stretch=1)
         self.setCentralWidget(central)
 
         status = QStatusBar()
@@ -342,14 +332,13 @@ class MainWindow(QMainWindow):
     def switch_page(self, index: int) -> None:
         idx = max(0, min(self.stack.count() - 1, index))
         self.stack.setCurrentIndex(idx)
-        self._page_title.setText(PAGE_TITLES[idx])
         if 0 <= idx < len(self._nav_buttons):
             self._nav_buttons[idx].setChecked(True)
 
     def _wire_signals(self) -> None:
         self._nav_group.idClicked.connect(self.switch_page)
 
-        # Sidebar saved slides
+        # Top-bar saved slides
         self._btn_load_slides.clicked.connect(self._load_slides_dialog)
         self._btn_save_slides.clicked.connect(self._save_slides_dialog)
         self._btn_quick_play.clicked.connect(self._on_play_toggled)
