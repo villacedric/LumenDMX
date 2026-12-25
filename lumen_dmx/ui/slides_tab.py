@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPixmap
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,7 +25,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -182,6 +181,74 @@ class _SlideCard(QFrame):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self._index)
         super().mousePressEvent(event)
+
+
+class _SectionHeader(QToolButton):
+    """Full-width disclosure button that keeps Space/Enter for itself while focused."""
+
+    _KEYS = (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+
+    def event(self, event: QEvent) -> bool:
+        # Stop the window-wide Space (play/pause) shortcut from stealing the key.
+        if event.type() == QEvent.Type.ShortcutOverride and event.key() in self._KEYS:
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
+
+
+class _CollapsibleSection(QFrame):
+    """Card with a clickable header that shows or hides its body."""
+
+    def __init__(self, title: str, expanded: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Section")
+        self.setStyleSheet(
+            "QFrame#Section { background: #181818; border: 1px solid #282828; border-radius: 8px; }"
+            "QToolButton#SectionHeader { background: transparent; color: #ffffff; border: 1px solid transparent; "
+            "border-radius: 7px; padding: 9px 8px; font-size: 12px; font-weight: 700; }"
+            "QToolButton#SectionHeader:hover { background: #222222; }"
+            "QToolButton#SectionHeader:focus { border-color: #1db954; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.header = _SectionHeader()
+        self.header.setObjectName("SectionHeader")
+        self.header.setText(title.replace("&", "&&"))
+        self.header.setAccessibleName(f"{title} section")
+        self.header.setCheckable(True)
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.header.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        lay.addWidget(self.header)
+
+        self.body = QWidget()
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(12, 4, 12, 12)
+        self.body_layout.setSpacing(8)
+        lay.addWidget(self.body)
+
+        self.header.toggled.connect(self._apply_state)
+        self.header.setChecked(expanded)
+        self._apply_state(expanded)
+
+    def is_expanded(self) -> bool:
+        return self.header.isChecked()
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.header.setChecked(expanded)
+
+    def _apply_state(self, expanded: bool) -> None:
+        self.header.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.body.setVisible(expanded)
 
 
 class SlidesTab(QWidget):
@@ -353,53 +420,44 @@ class SlidesTab(QWidget):
         left.addLayout(bot_row)
         root.addLayout(left, stretch=3)
 
-        # ---- Right Dock: Dropdown Window Selector + Live Slide Editor ----
+        # ---- Right Dock: Collapsible Slide Editor Sections ----
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(8)
 
-        sel_card = QFrame()
-        sel_card.setObjectName("InspectorCard")
-        sel_card.setFixedWidth(316)
-        sel_card_lay = QVBoxLayout(sel_card)
-        sel_card_lay.setContentsMargins(10, 8, 10, 8)
-        sel_card_lay.setSpacing(5)
-        sel_hdr = QLabel("SLIDE EDITOR WINDOW")
-        sel_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
-        self._ed_panel_selector = QComboBox()
-        self._ed_panel_selector.setObjectName("PanelSelector")
-        self._ed_panel_selector.setAccessibleName("Slide editor window selector")
-        self._ed_panel_selector.setToolTip("Choose which slide editor window to display (Alt+Down or Up/Down arrows).")
-        self._ed_panel_selector.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._ed_panel_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._ed_panel_selector.setMinimumContentsLength(18)
-        for key, label in (
+        ed_hdr = QLabel("SLIDE EDITOR")
+        ed_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        right_col.addWidget(ed_hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(316)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._ed_scroll = scroll
+
+        editor = QWidget()
+        ed_lay = QVBoxLayout(editor)
+        ed_lay.setContentsMargins(0, 0, 2, 0)
+        ed_lay.setSpacing(6)
+        self._ed_sections: dict[str, _CollapsibleSection] = {}
+        for key, title in (
             ("cue", "Slide Cue Editor"),
             ("routing", "Zones & Analysis"),
             ("colors", "Colors & Motion"),
             ("text", "Slide Text Overlay"),
             ("timing", "Transition & Timing"),
         ):
-            self._ed_panel_selector.addItem(label, key)
-        sel_card_lay.addWidget(sel_hdr)
-        sel_card_lay.addWidget(self._ed_panel_selector)
-        right_col.addWidget(sel_card)
+            section = _CollapsibleSection(title, expanded=(key == "cue"))
+            section.header.toggled.connect(
+                lambda on, sec=section: self._reveal_section(sec) if on else None
+            )
+            self._ed_sections[key] = section
+            ed_lay.addWidget(section)
+        ed_lay.addStretch(1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(316)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._ed_stack = QStackedWidget()
-        self._ed_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-
-        # Page 0: Slide Cue Editor
-        page_cue = QWidget()
-        pc_lay = QVBoxLayout(page_cue)
-        pc_lay.setContentsMargins(0, 0, 2, 0)
-        pc_lay.setSpacing(8)
-
-        info_grp = QGroupBox("Slide Cue Editor")
-        form = QFormLayout(info_grp)
+        # Section: Slide Cue Editor
+        form = QFormLayout()
         form.setSpacing(7)
 
         self._ed_title = QLineEdit()
@@ -431,23 +489,19 @@ class SlidesTab(QWidget):
         form.addRow("Cue Group:", self._ed_group)
         form.addRow("Visual Style:", self._ed_kind)
         form.addRow("Media File:", self._media_row)
-        pc_lay.addWidget(info_grp)
+        cue_lay = self._ed_sections["cue"].body_layout
+        cue_lay.addLayout(form)
         tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #727272; font-size: 10px; padding: 2px 4px;")
-        pc_lay.addWidget(tip)
-        pc_lay.addStretch(1)
-        self._ed_stack.addWidget(page_cue)
+        tip.setStyleSheet("color: #727272; font-size: 10px; background: transparent;")
+        cue_lay.addWidget(tip)
 
-        # Page 1: Zones & Per-Slide Analysis Routing
-        page_routing = QWidget()
-        pr_lay = QVBoxLayout(page_routing)
-        pr_lay.setContentsMargins(0, 0, 2, 0)
-        pr_lay.setSpacing(8)
-
-        zone_grp = QGroupBox("Sampling Zones for Slide")
-        zg_lay = QVBoxLayout(zone_grp)
-        zg_lay.setSpacing(6)
+        # Section: Zones & Per-Slide Analysis Routing
+        routing_lay = self._ed_sections["routing"].body_layout
+        sub_qss = "color: #b3b3b3; font-size: 11px; font-weight: 700; background: transparent;"
+        zone_hdr = QLabel("Sampling Zones")
+        zone_hdr.setStyleSheet(sub_qss)
+        routing_lay.addWidget(zone_hdr)
         z_pills = QHBoxLayout()
         z_pills.setSpacing(6)
         self._btn_z_global = QPushButton("Global Zones")
@@ -464,21 +518,21 @@ class SlidesTab(QWidget):
 
         z_pills.addWidget(self._btn_z_global, stretch=1)
         z_pills.addWidget(self._btn_z_custom, stretch=1)
-        zg_lay.addLayout(z_pills)
+        routing_lay.addLayout(z_pills)
 
         self._z_summary_lbl = QLabel("Using shared Global Zones")
         self._z_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
         self._z_summary_lbl.setWordWrap(True)
-        zg_lay.addWidget(self._z_summary_lbl)
+        routing_lay.addWidget(self._z_summary_lbl)
 
         self._btn_edit_zones = QPushButton("Edit Zones on Canvas →")
         self._btn_edit_zones.clicked.connect(self._on_edit_zones_clicked)
-        zg_lay.addWidget(self._btn_edit_zones)
-        pr_lay.addWidget(zone_grp)
+        routing_lay.addWidget(self._btn_edit_zones)
 
-        an_grp = QGroupBox("Analysis Settings for Slide")
-        ag_lay = QVBoxLayout(an_grp)
-        ag_lay.setSpacing(6)
+        routing_lay.addSpacing(6)
+        an_hdr = QLabel("Analysis Settings")
+        an_hdr.setStyleSheet(sub_qss)
+        routing_lay.addWidget(an_hdr)
         a_pills = QHBoxLayout()
         a_pills.setSpacing(6)
         self._btn_a_global = QPushButton("Global Analysis")
@@ -495,28 +549,19 @@ class SlidesTab(QWidget):
 
         a_pills.addWidget(self._btn_a_global, stretch=1)
         a_pills.addWidget(self._btn_a_custom, stretch=1)
-        ag_lay.addLayout(a_pills)
+        routing_lay.addLayout(a_pills)
 
         self._a_summary_lbl = QLabel("Using shared Global Analysis")
         self._a_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
         self._a_summary_lbl.setWordWrap(True)
-        ag_lay.addWidget(self._a_summary_lbl)
+        routing_lay.addWidget(self._a_summary_lbl)
 
         self._btn_edit_analysis = QPushButton("Edit Analysis Settings →")
         self._btn_edit_analysis.clicked.connect(self._on_edit_analysis_clicked)
-        ag_lay.addWidget(self._btn_edit_analysis)
-        pr_lay.addWidget(an_grp)
-        pr_lay.addStretch(1)
-        self._ed_stack.addWidget(page_routing)
+        routing_lay.addWidget(self._btn_edit_analysis)
 
-        # Page 2: Look & Animation Group
-        page_colors = QWidget()
-        pcol_lay = QVBoxLayout(page_colors)
-        pcol_lay.setContentsMargins(0, 0, 2, 0)
-        pcol_lay.setSpacing(8)
-
-        look_grp = QGroupBox("Colors && Motion")
-        lf = QFormLayout(look_grp)
+        # Section: Colors & Motion
+        lf = QFormLayout()
         lf.setSpacing(7)
         self._ed_color_a = _ColorButton("#0ea5e9")
         self._ed_color_a.colorChanged.connect(self._on_editor_changed)
@@ -545,19 +590,9 @@ class SlidesTab(QWidget):
         lf.addRow("Color B:", self._ed_color_b)
         lf.addRow("Gradient Angle:", ang_box)
         lf.addRow("Motion Speed:", spd_box)
-        pcol_lay.addWidget(look_grp)
-        pcol_lay.addStretch(1)
-        self._ed_stack.addWidget(page_colors)
+        self._ed_sections["colors"].body_layout.addLayout(lf)
 
-        # Page 3: Text Overlay Group
-        page_text = QWidget()
-        pt_lay = QVBoxLayout(page_text)
-        pt_lay.setContentsMargins(0, 0, 2, 0)
-        pt_lay.setSpacing(8)
-
-        txt_grp = QGroupBox("Slide Text Overlay")
-        tl = QVBoxLayout(txt_grp)
-        tl.setSpacing(6)
+        # Section: Slide Text Overlay
         self._ed_show_text = QCheckBox("Show text on slide")
         self._ed_show_text.toggled.connect(self._on_editor_changed)
         self._ed_text = QPlainTextEdit()
@@ -569,21 +604,13 @@ class SlidesTab(QWidget):
         self._ed_text_color = _ColorButton("#ffffff")
         self._ed_text_color.colorChanged.connect(self._on_editor_changed)
         tc_row.addWidget(self._ed_text_color, stretch=1)
-        tl.addWidget(self._ed_show_text)
-        tl.addWidget(self._ed_text)
-        tl.addLayout(tc_row)
-        pt_lay.addWidget(txt_grp)
-        pt_lay.addStretch(1)
-        self._ed_stack.addWidget(page_text)
+        text_lay = self._ed_sections["text"].body_layout
+        text_lay.addWidget(self._ed_show_text)
+        text_lay.addWidget(self._ed_text)
+        text_lay.addLayout(tc_row)
 
-        # Page 4: Timing / Sequencing Group
-        page_timing = QWidget()
-        ptm_lay = QVBoxLayout(page_timing)
-        ptm_lay.setContentsMargins(0, 0, 2, 0)
-        ptm_lay.setSpacing(8)
-
-        time_grp = QGroupBox("Transition && Timing")
-        tf = QFormLayout(time_grp)
+        # Section: Transition & Timing
+        tf = QFormLayout()
         tf.setSpacing(7)
         self._ed_trans = QDoubleSpinBox()
         self._ed_trans.setRange(0.0, 5000.0)
@@ -600,19 +627,18 @@ class SlidesTab(QWidget):
 
         tf.addRow("Crossfade:", self._ed_trans)
         tf.addRow("Auto-Advance:", self._ed_dur)
-        ptm_lay.addWidget(time_grp)
-        ptm_lay.addStretch(1)
-        self._ed_stack.addWidget(page_timing)
+        self._ed_sections["timing"].body_layout.addLayout(tf)
 
-        self._ed_panel_selector.currentIndexChanged.connect(self._ed_stack.setCurrentIndex)
-        self._ed_panel_selector.setCurrentIndex(0)
-
-        scroll.setWidget(self._ed_stack)
+        scroll.setWidget(editor)
         right_col.addWidget(scroll, stretch=1)
         root.addLayout(right_col)
 
         self._rebuild_grid()
         self._load_editor_from_selected()
+
+    def _reveal_section(self, section: _CollapsibleSection) -> None:
+        """Scroll a newly opened section into view once the layout has settled."""
+        QTimer.singleShot(50, lambda: self._ed_scroll.ensureWidgetVisible(section, 0, 0))
 
     # ------------------------------------------------------------------
     # Grid & Card Management
