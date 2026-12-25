@@ -10,6 +10,7 @@ Instead of rigid 1:1 pixel mapping, LumenDMX summarizes frames into soft feather
 
 - **Pluggable DMX Output Backends**
   - **Mock / Dry-Run** — test offline with live swatches and 512-channel universe heatmap
+  - **uDMX / Lixada USB-DMX (`libusb`)** — native `16C0:05DC` control transfers via `pyusb` + bundled `libusb-package` (same protocol as QLC+ uDMX)
   - **ENTTEC Open DMX USB** (FTDI raw serial @ 250,000 baud `8N2`, host-timed `BREAK`/`MAB`)
   - **ENTTEC DMX USB Pro** (buffered framing: `0x7E 0x06 lenL lenH 0x00 ..512.. 0xE7`)
   - **Art-Net UDP** (`OpCode 0x5000`, port `6454`, unicast or broadcast)

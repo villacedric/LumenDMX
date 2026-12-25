@@ -8,11 +8,13 @@ from .base import DMXBackend, SerialPortInfo, list_serial_ports
 from .mock import MockDMXBackend
 from .qlc_ws import QLCPlusWSBackend
 from .sacn import SACNBackend
+from .udmx import UDMXBackend, UDMXDeviceInfo, list_udmx_devices
 from .usb_dmx import DMXUSBProBackend, OpenDMXBackend
 
 
 BACKEND_CHOICES: list[tuple[str, str]] = [
     ("mock", MockDMXBackend.display_name),
+    ("udmx", UDMXBackend.display_name),
     ("open_dmx", OpenDMXBackend.display_name),
     ("dmx_usb_pro", DMXUSBProBackend.display_name),
     ("artnet", ArtNetBackend.display_name),
@@ -24,6 +26,11 @@ BACKEND_CHOICES: list[tuple[str, str]] = [
 def create_backend(settings: OutputSettings) -> DMXBackend:
     """Instantiate the configured DMX output backend."""
     bid = settings.backend
+    if bid == "udmx":
+        return UDMXBackend(
+            device_selector=settings.udmx_device,
+            max_channels=settings.udmx_channels,
+        )
     if bid == "open_dmx":
         return OpenDMXBackend(port=settings.serial_port)
     if bid == "dmx_usb_pro":
@@ -53,8 +60,11 @@ __all__ = [
     "DMXBackend",
     "SerialPortInfo",
     "list_serial_ports",
+    "UDMXDeviceInfo",
+    "list_udmx_devices",
     "create_backend",
     "MockDMXBackend",
+    "UDMXBackend",
     "OpenDMXBackend",
     "DMXUSBProBackend",
     "ArtNetBackend",

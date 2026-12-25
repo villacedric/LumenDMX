@@ -97,12 +97,12 @@ jobs:
       - name: Publish DMG to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.3.0
+          TAG: v0.4.0
           FILE: LumenDMX-${{ matrix.label }}.dmg
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "LumenDMX $TAG — Spotify-Inspired UI & Per-Slide Zones" \
-              --notes "Minimalist Spotify-inspired UI, circular & rectangular zones with canvas fixture assignment + projected color preview, per-slide custom zones vs global zones, and hoverable info tooltips on every analysis slider." \
+            gh release create "$TAG" --title "LumenDMX $TAG — Direct libusb / Lixada uDMX Support" \
+              --notes "Added native libusb support (with bundled libusb-1.0) for Lixada & Anyma uDMX (16C0:05DC) USB-DMX adapters directly inside LumenDMX — no QLC+ or Homebrew required." \
               --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber

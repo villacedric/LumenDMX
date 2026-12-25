@@ -9,13 +9,16 @@ Build commands:
 
 from pathlib import Path
 import sys
+from PyInstaller.utils.hooks import collect_all
 
 block_cipher = None
 root = Path(SPECPATH).resolve()
 
+libusb_datas, libusb_binaries, libusb_hidden = collect_all("libusb_package")
+
 datas = [
     (str(root / "assets" / "lumen_dmx_icon.png"), "assets"),
-]
+] + libusb_datas
 demo_video = root / "test_visuals.mp4"
 if demo_video.exists():
     datas.append((str(demo_video), "."))
@@ -23,6 +26,11 @@ if demo_video.exists():
 hiddenimports = [
     "serial",
     "serial.tools.list_ports",
+    "usb",
+    "usb.core",
+    "usb.util",
+    "usb.backend.libusb1",
+    "libusb_package",
     "websockets",
     "websockets.sync.client",
     "cv2",
@@ -31,7 +39,7 @@ hiddenimports = [
     "PySide6.QtGui",
     "PySide6.QtWidgets",
     "PySide6.QtMultimedia",
-]
+] + libusb_hidden
 
 icns_path = root / "assets" / "LumenDMX.icns"
 icon_file = str(icns_path) if (sys.platform == "darwin" and icns_path.exists()) else None
@@ -39,7 +47,7 @@ icon_file = str(icns_path) if (sys.platform == "darwin" and icns_path.exists()) 
 a = Analysis(
     [str(root / "main.py")],
     pathex=[str(root)],
-    binaries=[],
+    binaries=libusb_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
@@ -93,8 +101,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "LumenDMX",
             "CFBundleDisplayName": "LumenDMX",
-            "CFBundleShortVersionString": "0.3.0",
-            "CFBundleVersion": "0.3.0",
+            "CFBundleShortVersionString": "0.4.0",
+            "CFBundleVersion": "0.4.0",
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.video",
             "CFBundleDocumentTypes": [

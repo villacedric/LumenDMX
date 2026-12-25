@@ -398,3 +398,67 @@ def test_circle_zone_and_per_slide_custom_zones(tmp_path: Path) -> None:
         assert snap.active_zones[0].shape == "circle"
     finally:
         engine.stop()
+
+
+def test_udmx_libusb_protocol_and_backend(monkeypatch, tmp_path: Path) -> None:
+    from lumen_dmx.dmx_output.udmx import (
+        UDMX_CMD_SET_CHANNEL_RANGE,
+        UDMX_CTRL_OUT,
+        UDMXBackend,
+        build_udmx_transfer_args,
+        get_libusb_backend,
+    )
+
+    assert get_libusb_backend() is not None
+
+    dmx = bytearray(512)
+    dmx[0] = 255
+    dmx[15] = 77
+    bm, req, wval, widx, payload = build_udmx_transfer_args(dmx, channel_count=64, start_channel=0)
+    assert bm == UDMX_CTRL_OUT
+    assert req == UDMX_CMD_SET_CHANNEL_RANGE
+    assert wval == 64
+    assert widx == 0
+    assert len(payload) == 64
+    assert payload[0] == 255 and payload[15] == 77
+
+    # Mock USB device to verify connect/send_frame/disconnect without physical dongle
+    sent_transfers = []
+
+    class FakeUSBDev:
+        bus = 1
+        address = 4
+
+        def get_active_configuration(self):
+            return object()
+
+        def ctrl_transfer(self, bmRequestType, bRequest, wValue, wIndex, data_or_wLength=None, timeout=None):
+            sent_transfers.append((bmRequestType, bRequest, wValue, wIndex, bytes(data_or_wLength), timeout))
+            return len(data_or_wLength)
+
+    fake = FakeUSBDev()
+    backend = UDMXBackend(device_selector="1:4", max_channels=32)
+    monkeypatch.setattr(backend, "_find_target_device", lambda: fake)
+
+    ok, err = backend.connect()
+    assert ok, err
+    ok, err = backend.send_frame(dmx)
+    assert ok, err
+    assert backend.packets_sent == 1
+    assert len(sent_transfers) == 1
+    assert sent_transfers[0][2] == 32
+    assert sent_transfers[0][4][0] == 255
+    backend.disconnect()
+    assert not backend.connected
+
+    # OutputSettings persistence for uDMX
+    proj = default_project()
+    proj.output.backend = "udmx"
+    proj.output.udmx_device = "1:4"
+    proj.output.udmx_channels = 128
+    pfile = tmp_path / "udmx_preset.json"
+    proj.save_json(pfile)
+    loaded = ProjectConfig.load_json(pfile)
+    assert loaded.output.backend == "udmx"
+    assert loaded.output.udmx_device == "1:4"
+    assert loaded.output.udmx_channels == 128

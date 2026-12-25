@@ -1,4 +1,4 @@
-"""Output / USB-DMX tab: pluggable backend selection, serial scan, Art-Net/sACN/QLC+ WS settings, and DMX heatmap."""
+"""Output / USB-DMX tab: pluggable backend selection, serial & libusb scan, Art-Net/sACN/QLC+ WS settings, and DMX heatmap."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..dmx_output import BACKEND_CHOICES, list_serial_ports
+from ..dmx_output import BACKEND_CHOICES, list_serial_ports, list_udmx_devices
 from ..engine import EngineSnapshot
 from ..models import OutputSettings
 from .widgets import DMXUniverseGrid
@@ -36,7 +36,7 @@ class OutputTab(QWidget):
         self._settings = OutputSettings(**settings.__dict__)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
 
         # Error banner
@@ -73,7 +73,7 @@ class OutputTab(QWidget):
         self._spin_hz.setSingleStep(1.0)
         self._spin_hz.setSuffix(" Hz")
         self._spin_hz.setValue(self._settings.refresh_hz)
-        self._spin_hz.setToolTip("DMX512 max universe refresh is 44 Hz. 30–35 Hz is ideal for FTDI Open DMX.")
+        self._spin_hz.setToolTip("DMX512 max universe refresh is 44 Hz. 25–35 Hz is ideal for USB-DMX & Lixada uDMX.")
 
         form_top.addRow("Backend:", self._cmb_backend)
         form_top.addRow("Active Patch Universe:", self._spin_uni)
@@ -89,22 +89,22 @@ class OutputTab(QWidget):
         mp.setContentsMargins(0, 6, 0, 0)
         mock_info = QLabel(
             "Mock / Dry-Run simulates a live 512-channel universe in memory with zero hardware required. "
-            "Use the Video tab swatches and DMX Universe Heatmap below to verify output."
+            "Use the live fixture swatches and DMX Universe Heatmap below to verify output."
         )
         mock_info.setWordWrap(True)
-        mock_info.setStyleSheet("color: #94a3b8;")
+        mock_info.setStyleSheet("color: #b3b3b3;")
         mp.addWidget(mock_info)
         mp.addStretch(1)
         self._stack.addWidget(mock_page)
 
-        # 1: USB-DMX (Open DMX / DMX USB Pro)
+        # 1: USB-DMX Serial (Open DMX / DMX USB Pro)
         usb_page = QWidget()
         up = QFormLayout(usb_page)
         up.setContentsMargins(0, 6, 0, 0)
         port_row = QHBoxLayout()
         self._cmb_port = QComboBox()
         self._cmb_port.setEditable(True)
-        self._cmb_port.lineEdit().setPlaceholderText("e.g. /dev/ttyUSB0 or COM3")
+        self._cmb_port.lineEdit().setPlaceholderText("e.g. /dev/cu.usbserial-* or COM3")
         btn_scan = QPushButton("Refresh Ports")
         btn_scan.clicked.connect(self.refresh_serial_ports)
         port_row.addWidget(self._cmb_port, stretch=1)
@@ -113,10 +113,10 @@ class OutputTab(QWidget):
         self._usb_note = QLabel(
             "Open DMX uses 250k baud 8N2 with host-timed BREAK/MAB. "
             "DMX USB Pro wraps frames in [0x7E 0x06 lenL lenH 0x00 ..512.. 0xE7]. "
-            "Close QLC+ if it currently holds the COM/ttyUSB port."
+            "Close QLC+ if it currently holds the port."
         )
         self._usb_note.setWordWrap(True)
-        self._usb_note.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self._usb_note.setStyleSheet("color: #b3b3b3; font-size: 11px;")
         up.addRow(self._usb_note)
         self._stack.addWidget(usb_page)
 
@@ -167,9 +167,38 @@ class OutputTab(QWidget):
             "Launch QLC+ with: qlcplus --web\n"
             "Sends delta-compressed CH|<ch>|<val> updates to QLC+'s Simple Desk."
         )
-        qlc_note.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        qlc_note.setStyleSheet("color: #b3b3b3; font-size: 11px;")
         qp.addRow(qlc_note)
         self._stack.addWidget(qlc_page)
+
+        # 5: uDMX / Lixada (libusb 16C0:05DC)
+        udmx_page = QWidget()
+        ud_p = QFormLayout(udmx_page)
+        ud_p.setContentsMargins(0, 6, 0, 0)
+        udmx_row = QHBoxLayout()
+        self._cmb_udmx = QComboBox()
+        btn_scan_udmx = QPushButton("Refresh Devices")
+        btn_scan_udmx.clicked.connect(self.refresh_udmx_devices)
+        udmx_row.addWidget(self._cmb_udmx, stretch=1)
+        udmx_row.addWidget(btn_scan_udmx)
+        ud_p.addRow("libusb Device (16C0:05DC):", udmx_row)
+
+        self._spin_udmx_ch = QSpinBox()
+        self._spin_udmx_ch.setRange(1, 512)
+        self._spin_udmx_ch.setValue(self._settings.udmx_channels)
+        self._spin_udmx_ch.setToolTip(
+            "Number of DMX channels sent per frame (1–512). Lowering to 64–128 can improve stability on some Lixada clones."
+        )
+        ud_p.addRow("Max Channels:", self._spin_udmx_ch)
+
+        self._udmx_note = QLabel(
+            "Direct libusb driver (same protocol as QLC+ uDMX). "
+            "Close QLC+ if running so macOS/Linux allows claiming the adapter."
+        )
+        self._udmx_note.setWordWrap(True)
+        self._udmx_note.setStyleSheet("color: #b3b3b3; font-size: 11px;")
+        ud_p.addRow(self._udmx_note)
+        self._stack.addWidget(udmx_page)
 
         cfg_lay.addWidget(self._stack)
 
@@ -192,7 +221,7 @@ class OutputTab(QWidget):
         diag_lay = QFormLayout(diag_grp)
         diag_lay.setSpacing(10)
         self._diag_state = QLabel("Disconnected")
-        self._diag_state.setStyleSheet("font-weight: 700; color: #94a3b8;")
+        self._diag_state.setStyleSheet("font-weight: 700; color: #b3b3b3;")
         self._diag_fps = QLabel("0.0 Hz")
         self._diag_pkts = QLabel("0")
         self._diag_active = QLabel("0 / 512")
@@ -214,6 +243,7 @@ class OutputTab(QWidget):
         layout.addWidget(grid_grp, stretch=1)
 
         self.refresh_serial_ports()
+        self.refresh_udmx_devices()
         self.apply_settings(self._settings)
 
     def refresh_serial_ports(self) -> None:
@@ -233,8 +263,29 @@ class OutputTab(QWidget):
             )
         else:
             self._usb_note.setText(
-                "No USB-DMX adapter detected yet — plug one in and click Refresh Ports, "
-                "or stay on Mock / Dry-Run mode to preview lighting without hardware."
+                "No FTDI serial adapter detected yet — if your adapter is a Lixada uDMX dongle, "
+                "select 'uDMX / Lixada USB-DMX (libusb)' above instead."
+            )
+
+    def refresh_udmx_devices(self) -> None:
+        prev_data = self._cmb_udmx.currentData()
+        self._cmb_udmx.clear()
+        devices = list_udmx_devices()
+        for d in devices:
+            self._cmb_udmx.addItem(d.display_label, d.identifier)
+        if devices:
+            if prev_data:
+                idx = self._cmb_udmx.findData(prev_data)
+                if idx >= 0:
+                    self._cmb_udmx.setCurrentIndex(idx)
+            self._udmx_note.setText(
+                f"Detected {len(devices)} uDMX / Lixada adapter(s) via libusb! Click Apply & Connect."
+            )
+        else:
+            self._cmb_udmx.addItem("Auto-detect first uDMX (16C0:05DC)", "")
+            self._udmx_note.setText(
+                "No uDMX / Lixada adapter (16C0:05DC) detected yet — plug it in and click Refresh Devices. "
+                "Close QLC+ if it is currently using the dongle."
             )
 
     def _on_backend_changed(self) -> None:
@@ -246,12 +297,12 @@ class OutputTab(QWidget):
             "artnet": 2,
             "sacn": 3,
             "qlc_ws": 4,
+            "udmx": 5,
         }
         self._stack.setCurrentIndex(mapping.get(bid, 0))
 
     def _selected_serial_port(self) -> str:
         text = self._cmb_port.currentText().strip()
-        # Strip display label suffix if user selected from dropdown
         if " — " in text:
             return text.split(" — ", 1)[0].strip()
         return text
@@ -260,6 +311,8 @@ class OutputTab(QWidget):
         return OutputSettings(
             backend=str(self._cmb_backend.currentData()),
             serial_port=self._selected_serial_port(),
+            udmx_device=str(self._cmb_udmx.currentData() or ""),
+            udmx_channels=self._spin_udmx_ch.value(),
             universe=self._spin_uni.value(),
             refresh_hz=self._spin_hz.value(),
             artnet_host=self._art_host.text().strip() or "127.0.0.1",
@@ -284,6 +337,11 @@ class OutputTab(QWidget):
         self._spin_hz.setValue(settings.refresh_hz)
         if settings.serial_port:
             self._cmb_port.setEditText(settings.serial_port)
+        if settings.udmx_device:
+            uidx = self._cmb_udmx.findData(settings.udmx_device)
+            if uidx >= 0:
+                self._cmb_udmx.setCurrentIndex(uidx)
+        self._spin_udmx_ch.setValue(max(1, min(512, int(settings.udmx_channels))))
         self._art_host.setText(settings.artnet_host)
         self._art_port.setValue(settings.artnet_port)
         self._art_uni.setValue(settings.artnet_universe)
@@ -298,11 +356,11 @@ class OutputTab(QWidget):
         self.dmx_grid.set_frame(snap.dmx_frame)
         self._diag_state.setText(snap.backend_status)
         if snap.backend_connected:
-            self._diag_state.setStyleSheet("font-weight: 700; color: #4ade80;")
+            self._diag_state.setStyleSheet("font-weight: 700; color: #1ed760;")
         elif snap.error_message:
-            self._diag_state.setStyleSheet("font-weight: 700; color: #fca5a5;")
+            self._diag_state.setStyleSheet("font-weight: 700; color: #ff6b7a;")
         else:
-            self._diag_state.setStyleSheet("font-weight: 700; color: #94a3b8;")
+            self._diag_state.setStyleSheet("font-weight: 700; color: #b3b3b3;")
 
         self._diag_fps.setText(f"{snap.output_fps:.1f} Hz")
         self._diag_pkts.setText(str(snap.packets_sent))

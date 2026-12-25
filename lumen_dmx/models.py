@@ -168,8 +168,10 @@ class LookSettings:
 class OutputSettings:
     """DMX output backend configuration."""
 
-    backend: str = "mock"  # "mock", "open_dmx", "dmx_usb_pro", "artnet", "sacn", "qlc_ws"
+    backend: str = "mock"  # "mock", "udmx", "open_dmx", "dmx_usb_pro", "artnet", "sacn", "qlc_ws"
     serial_port: str = ""
+    udmx_device: str = ""
+    udmx_channels: int = 512
     universe: int = 1
     refresh_hz: float = 35.0
     artnet_host: str = "127.0.0.1"
