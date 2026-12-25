@@ -24,13 +24,15 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..engine import EngineSnapshot
-from ..models import make_id
+from ..models import LookSettings, make_id
 from ..slides import (
     SLIDE_GROUP_NAMES,
     SLIDE_GROUPS,
@@ -133,6 +135,13 @@ class _SlideCard(QFrame):
                 "font-size: 8px; font-weight: 800;"
             )
             hl.addWidget(cz_chip)
+        if not slide.use_global_analysis:
+            ca_chip = QLabel("CUSTOM LOOK")
+            ca_chip.setStyleSheet(
+                "background: rgba(0,0,0,0.65); color: #67e8f9; border-radius: 3px; padding: 0px 4px; "
+                "font-size: 8px; font-weight: 800;"
+            )
+            hl.addWidget(ca_chip)
         if is_live:
             live_chip = QLabel("LIVE")
             live_chip.setStyleSheet(
@@ -187,16 +196,17 @@ class SlidesTab(QWidget):
     loopChanged = Signal(bool)
     useSlidesModeRequested = Signal()
     editSlideZonesRequested = Signal(int)  # Jump to Analyzer & Zones for slide index
+    editSlideAnalysisRequested = Signal(int)  # Jump to Analyzer & Zones (Analysis Mode) for slide index
 
     def __init__(
         self,
         slides: list[Slide],
-        auto_advance: bool = True,
+        auto_advance: bool = False,
         sequence_loop: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._slides: list[Slide] = [Slide(**s.__dict__) for s in slides]
+        self._slides: list[Slide] = [s.copy() for s in slides]
         self._selected_idx: int = 0 if self._slides else -1
         self._live_idx: int = 0
         self._cards: list[_SlideCard] = []
@@ -306,6 +316,8 @@ class SlidesTab(QWidget):
         self._seq_prog.setRange(0, 100)
         self._seq_prog.setFixedHeight(6)
         self._seq_time_lbl = QLabel("0.0s / 5.0s")
+        self._seq_time_lbl.setMinimumWidth(112)
+        self._seq_time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._seq_time_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #b3b3b3;")
         prog_row.addWidget(self._seq_lbl)
         prog_row.addWidget(self._seq_prog, stretch=1)
@@ -341,14 +353,50 @@ class SlidesTab(QWidget):
         left.addLayout(bot_row)
         root.addLayout(left, stretch=3)
 
-        # ---- Right Dock: Live Slide Editor Inspector ----
+        # ---- Right Dock: Dropdown Window Selector + Live Slide Editor ----
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(8)
+
+        sel_card = QFrame()
+        sel_card.setObjectName("InspectorCard")
+        sel_card.setFixedWidth(316)
+        sel_card_lay = QVBoxLayout(sel_card)
+        sel_card_lay.setContentsMargins(10, 8, 10, 8)
+        sel_card_lay.setSpacing(5)
+        sel_hdr = QLabel("SLIDE EDITOR WINDOW")
+        sel_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        self._ed_panel_selector = QComboBox()
+        self._ed_panel_selector.setObjectName("PanelSelector")
+        self._ed_panel_selector.setAccessibleName("Slide editor window selector")
+        self._ed_panel_selector.setToolTip("Choose which slide editor window to display (Alt+Down or Up/Down arrows).")
+        self._ed_panel_selector.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._ed_panel_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._ed_panel_selector.setMinimumContentsLength(18)
+        for key, label in (
+            ("cue", "Slide Cue Editor"),
+            ("routing", "Zones & Analysis"),
+            ("colors", "Colors & Motion"),
+            ("text", "Slide Text Overlay"),
+            ("timing", "Transition & Timing"),
+        ):
+            self._ed_panel_selector.addItem(label, key)
+        sel_card_lay.addWidget(sel_hdr)
+        sel_card_lay.addWidget(self._ed_panel_selector)
+        right_col.addWidget(sel_card)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFixedWidth(316)
-        editor = QWidget()
-        ed_lay = QVBoxLayout(editor)
-        ed_lay.setContentsMargins(2, 0, 6, 4)
-        ed_lay.setSpacing(8)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._ed_stack = QStackedWidget()
+        self._ed_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+        # Page 0: Slide Cue Editor
+        page_cue = QWidget()
+        pc_lay = QVBoxLayout(page_cue)
+        pc_lay.setContentsMargins(0, 0, 2, 0)
+        pc_lay.setSpacing(8)
 
         info_grp = QGroupBox("Slide Cue Editor")
         form = QFormLayout(info_grp)
@@ -371,9 +419,10 @@ class SlidesTab(QWidget):
         mr.setContentsMargins(0, 0, 0, 0)
         mr.setSpacing(4)
         self._ed_media_lbl = QLineEdit()
-        self._ed_media_lbl.setPlaceholderText("No media selected")
+        self._ed_media_lbl.setPlaceholderText("None")
         self._ed_media_lbl.setReadOnly(True)
-        btn_pick_media = QPushButton("Browse...")
+        btn_pick_media = QPushButton("Browse")
+        btn_pick_media.setStyleSheet("padding: 5px 10px;")
         btn_pick_media.clicked.connect(self._pick_slide_media)
         mr.addWidget(self._ed_media_lbl, stretch=1)
         mr.addWidget(btn_pick_media)
@@ -382,9 +431,20 @@ class SlidesTab(QWidget):
         form.addRow("Cue Group:", self._ed_group)
         form.addRow("Visual Style:", self._ed_kind)
         form.addRow("Media File:", self._media_row)
-        ed_lay.addWidget(info_grp)
+        pc_lay.addWidget(info_grp)
+        tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #727272; font-size: 10px; padding: 2px 4px;")
+        pc_lay.addWidget(tip)
+        pc_lay.addStretch(1)
+        self._ed_stack.addWidget(page_cue)
 
-        # Zone Routing Group (Global Zones vs Custom per-slide zones)
+        # Page 1: Zones & Per-Slide Analysis Routing
+        page_routing = QWidget()
+        pr_lay = QVBoxLayout(page_routing)
+        pr_lay.setContentsMargins(0, 0, 2, 0)
+        pr_lay.setSpacing(8)
+
         zone_grp = QGroupBox("Sampling Zones for Slide")
         zg_lay = QVBoxLayout(zone_grp)
         zg_lay.setSpacing(6)
@@ -414,9 +474,47 @@ class SlidesTab(QWidget):
         self._btn_edit_zones = QPushButton("Edit Zones on Canvas →")
         self._btn_edit_zones.clicked.connect(self._on_edit_zones_clicked)
         zg_lay.addWidget(self._btn_edit_zones)
-        ed_lay.addWidget(zone_grp)
+        pr_lay.addWidget(zone_grp)
 
-        # Look & Animation Group
+        an_grp = QGroupBox("Analysis Settings for Slide")
+        ag_lay = QVBoxLayout(an_grp)
+        ag_lay.setSpacing(6)
+        a_pills = QHBoxLayout()
+        a_pills.setSpacing(6)
+        self._btn_a_global = QPushButton("Global Analysis")
+        self._btn_a_global.setObjectName("PillBtn")
+        self._btn_a_global.setCheckable(True)
+        self._btn_a_global.setToolTip("Use the shared global analysis settings for this slide.")
+        self._btn_a_global.clicked.connect(lambda: self._on_slide_analysis_mode_clicked(True))
+
+        self._btn_a_custom = QPushButton("Custom for Slide")
+        self._btn_a_custom.setObjectName("PillBtn")
+        self._btn_a_custom.setCheckable(True)
+        self._btn_a_custom.setToolTip("Store custom analysis mode, energy, and color settings exclusively for this slide.")
+        self._btn_a_custom.clicked.connect(lambda: self._on_slide_analysis_mode_clicked(False))
+
+        a_pills.addWidget(self._btn_a_global, stretch=1)
+        a_pills.addWidget(self._btn_a_custom, stretch=1)
+        ag_lay.addLayout(a_pills)
+
+        self._a_summary_lbl = QLabel("Using shared Global Analysis")
+        self._a_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._a_summary_lbl.setWordWrap(True)
+        ag_lay.addWidget(self._a_summary_lbl)
+
+        self._btn_edit_analysis = QPushButton("Edit Analysis Settings →")
+        self._btn_edit_analysis.clicked.connect(self._on_edit_analysis_clicked)
+        ag_lay.addWidget(self._btn_edit_analysis)
+        pr_lay.addWidget(an_grp)
+        pr_lay.addStretch(1)
+        self._ed_stack.addWidget(page_routing)
+
+        # Page 2: Look & Animation Group
+        page_colors = QWidget()
+        pcol_lay = QVBoxLayout(page_colors)
+        pcol_lay.setContentsMargins(0, 0, 2, 0)
+        pcol_lay.setSpacing(8)
+
         look_grp = QGroupBox("Colors && Motion")
         lf = QFormLayout(look_grp)
         lf.setSpacing(7)
@@ -447,9 +545,16 @@ class SlidesTab(QWidget):
         lf.addRow("Color B:", self._ed_color_b)
         lf.addRow("Gradient Angle:", ang_box)
         lf.addRow("Motion Speed:", spd_box)
-        ed_lay.addWidget(look_grp)
+        pcol_lay.addWidget(look_grp)
+        pcol_lay.addStretch(1)
+        self._ed_stack.addWidget(page_colors)
 
-        # Text Overlay Group
+        # Page 3: Text Overlay Group
+        page_text = QWidget()
+        pt_lay = QVBoxLayout(page_text)
+        pt_lay.setContentsMargins(0, 0, 2, 0)
+        pt_lay.setSpacing(8)
+
         txt_grp = QGroupBox("Slide Text Overlay")
         tl = QVBoxLayout(txt_grp)
         tl.setSpacing(6)
@@ -467,9 +572,16 @@ class SlidesTab(QWidget):
         tl.addWidget(self._ed_show_text)
         tl.addWidget(self._ed_text)
         tl.addLayout(tc_row)
-        ed_lay.addWidget(txt_grp)
+        pt_lay.addWidget(txt_grp)
+        pt_lay.addStretch(1)
+        self._ed_stack.addWidget(page_text)
 
-        # Timing / Sequencing Group
+        # Page 4: Timing / Sequencing Group
+        page_timing = QWidget()
+        ptm_lay = QVBoxLayout(page_timing)
+        ptm_lay.setContentsMargins(0, 0, 2, 0)
+        ptm_lay.setSpacing(8)
+
         time_grp = QGroupBox("Transition && Timing")
         tf = QFormLayout(time_grp)
         tf.setSpacing(7)
@@ -488,16 +600,16 @@ class SlidesTab(QWidget):
 
         tf.addRow("Crossfade:", self._ed_trans)
         tf.addRow("Auto-Advance:", self._ed_dur)
-        ed_lay.addWidget(time_grp)
+        ptm_lay.addWidget(time_grp)
+        ptm_lay.addStretch(1)
+        self._ed_stack.addWidget(page_timing)
 
-        tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
-        tip.setWordWrap(True)
-        tip.setStyleSheet("color: #727272; font-size: 10px;")
-        ed_lay.addWidget(tip)
-        ed_lay.addStretch(1)
+        self._ed_panel_selector.currentIndexChanged.connect(self._ed_stack.setCurrentIndex)
+        self._ed_panel_selector.setCurrentIndex(0)
 
-        scroll.setWidget(editor)
-        root.addWidget(scroll)
+        scroll.setWidget(self._ed_stack)
+        right_col.addWidget(scroll, stretch=1)
+        root.addLayout(right_col)
 
         self._rebuild_grid()
         self._load_editor_from_selected()
@@ -563,6 +675,7 @@ class SlidesTab(QWidget):
             self._ed_trans.setValue(s.transition_ms)
             self._ed_dur.setValue(s.duration_s)
             self._sync_zone_ui(s)
+            self._sync_analysis_ui(s)
         finally:
             self._loading_editor = False
 
@@ -577,6 +690,20 @@ class SlidesTab(QWidget):
                 f"Custom layout for '{s.title}' ({cnt} zone{'s' if cnt != 1 else ''})."
             )
 
+    def _sync_analysis_ui(self, s: Slide) -> None:
+        self._btn_a_global.setChecked(s.use_global_analysis)
+        self._btn_a_custom.setChecked(not s.use_global_analysis)
+        if s.use_global_analysis:
+            self._a_summary_lbl.setText("Using shared Global Analysis (same settings for all slides).")
+        elif s.custom_analysis is not None:
+            ca = s.custom_analysis
+            self._a_summary_lbl.setText(
+                f"Custom for '{s.title}': {ca.global_mode.title()}, dom {ca.dominant_count}, "
+                f"sat {ca.saturation:.2f}x, master {ca.master_dimmer:.0%}."
+            )
+        else:
+            self._a_summary_lbl.setText(f"Custom analysis enabled for '{s.title}'.")
+
     def _on_slide_zone_mode_clicked(self, use_global: bool) -> None:
         if not (0 <= self._selected_idx < len(self._slides)):
             return
@@ -586,19 +713,51 @@ class SlidesTab(QWidget):
         self._rebuild_grid()
         self.slidesChanged.emit(self.current_slides())
 
+    def _on_slide_analysis_mode_clicked(self, use_global: bool) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        s = self._slides[self._selected_idx]
+        s.use_global_analysis = bool(use_global)
+        self._sync_analysis_ui(s)
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
     def _on_edit_zones_clicked(self) -> None:
         if not (0 <= self._selected_idx < len(self._slides)):
             return
         self.editSlideZonesRequested.emit(self._selected_idx)
 
+    def _on_edit_analysis_clicked(self) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        self.editSlideAnalysisRequested.emit(self._selected_idx)
+
     def update_slide_zones(self, index: int, use_global: bool, custom_zones: list) -> None:
         if 0 <= index < len(self._slides):
             s = self._slides[index]
+            badge_changed = (s.use_global_zones != bool(use_global))
             s.use_global_zones = bool(use_global)
             s.custom_zones = [z.clamped() for z in custom_zones]
             if index == self._selected_idx:
                 self._sync_zone_ui(s)
-            self._rebuild_grid()
+            if badge_changed:
+                self._rebuild_grid()
+
+    def update_slide_analysis(
+        self,
+        index: int,
+        use_global: bool,
+        custom_analysis: LookSettings | None,
+    ) -> None:
+        if 0 <= index < len(self._slides):
+            s = self._slides[index]
+            badge_changed = (s.use_global_analysis != bool(use_global))
+            s.use_global_analysis = bool(use_global)
+            s.custom_analysis = LookSettings(**custom_analysis.__dict__) if custom_analysis is not None else None
+            if index == self._selected_idx:
+                self._sync_analysis_ui(s)
+            if badge_changed:
+                self._rebuild_grid()
 
     def _on_kind_changed(self) -> None:
         kind = str(self._ed_kind.currentData())
@@ -705,10 +864,10 @@ class SlidesTab(QWidget):
     # ------------------------------------------------------------------
 
     def current_slides(self) -> list[Slide]:
-        return [Slide(**s.__dict__) for s in self._slides]
+        return [s.copy() for s in self._slides]
 
-    def apply_config(self, slides: list[Slide], auto_advance: bool = True, sequence_loop: bool = True) -> None:
-        self._slides = [Slide(**s.__dict__) for s in slides]
+    def apply_config(self, slides: list[Slide], auto_advance: bool = False, sequence_loop: bool = True) -> None:
+        self._slides = [s.copy() for s in slides]
         self._selected_idx = 0 if self._slides else -1
         self._live_idx = 0
         self._chk_auto.blockSignals(True)

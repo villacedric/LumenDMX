@@ -8,6 +8,7 @@ videos with smooth crossfade transitions between slides.
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .models import Zone, make_id
+from .models import LookSettings, Zone, make_id
 
 
 SLIDE_KINDS: list[tuple[str, str]] = [
@@ -79,7 +80,7 @@ class Slide:
     color_b: str = "#9333ea"
     text: str = ""
     text_color: str = "#ffffff"
-    show_text: bool = True
+    show_text: bool = False
     angle_deg: float = 25.0
     motion_speed: float = 1.0
     media_path: str = ""
@@ -87,11 +88,14 @@ class Slide:
     duration_s: float = 6.0  # Auto-advance hold time in seconds (0 = manual hold)
     use_global_zones: bool = True
     custom_zones: list[Zone] = field(default_factory=list)
+    use_global_analysis: bool = True
+    custom_analysis: LookSettings | None = None
 
-    def clone(self) -> "Slide":
+    def copy(self) -> "Slide":
+        """Return a deep copy preserving the same slide ID."""
         return Slide(
-            id=make_id("slide"),
-            title=f"{self.title} Copy",
+            id=self.id,
+            title=self.title,
             group=self.group,
             kind=self.kind,
             color_a=self.color_a,
@@ -106,7 +110,16 @@ class Slide:
             duration_s=self.duration_s,
             use_global_zones=self.use_global_zones,
             custom_zones=[z.clamped() for z in self.custom_zones],
+            use_global_analysis=self.use_global_analysis,
+            custom_analysis=copy.deepcopy(self.custom_analysis) if self.custom_analysis is not None else None,
         )
+
+    def clone(self) -> "Slide":
+        """Return a deep duplicate with a new ID and ' Copy' suffix."""
+        cloned = self.copy()
+        cloned.id = make_id("slide")
+        cloned.title = f"{self.title} Copy"
+        return cloned
 
 
 def default_slides() -> list[Slide]:

@@ -26,7 +26,7 @@ def resource_path(relative_path: str) -> Path:
 
 
 def app_data_dir() -> Path:
-    """Return a writable per-user directory for presets and generated demo videos."""
+    """Return a writable per-user directory for saved slides, config, and generated demo videos."""
     docs = Path.home() / "Documents" / "LumenDMX"
     try:
         docs.mkdir(parents=True, exist_ok=True)
@@ -37,7 +37,20 @@ def app_data_dir() -> Path:
         return fallback
 
 
+def slides_dir() -> Path:
+    """Directory for saved slide decks (with associated zones and analysis settings)."""
+    folder = app_data_dir() / "Slides"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def presets_dir() -> Path:
+    """Legacy directory for older preset files (kept for backward-compatible migration)."""
     folder = app_data_dir() / "Presets"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def app_state_path() -> Path:
+    """Path to the persisted application configuration file (output, fixtures, zones, slides)."""
+    return app_data_dir() / "config.json"

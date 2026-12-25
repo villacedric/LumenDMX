@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
+import os
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = "1.2"
+SLIDES_FILE_FORMAT = "lumendmx.slides"
 
 
 # Standard DMX fixture channel layouts used by common stage washes, PARs, and bars.
@@ -184,17 +192,139 @@ class OutputSettings:
     qlc_universe_offset: int = 0
 
 
+def _write_json_atomic(path: str | Path, payload: dict[str, Any]) -> None:
+    """Write JSON atomically via temp file + fsync + os.replace so crashes cannot corrupt state."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.tmp")
+    encoded = json.dumps(payload, indent=2)
+    with tmp_path.open("w", encoding="utf-8") as fh:
+        fh.write(encoded)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, target)
+
+
+def _deserialize_look(raw: Any) -> LookSettings:
+    if not isinstance(raw, dict):
+        return LookSettings()
+    look_fields = {k: v for k, v in raw.items() if k in LookSettings.__dataclass_fields__}
+    return LookSettings(**look_fields)
+
+
+def _deserialize_zone_list(raw: Any) -> list[Zone]:
+    if not isinstance(raw, list):
+        return []
+    zones: list[Zone] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        z_fields = {k: v for k, v in item.items() if k in Zone.__dataclass_fields__}
+        if "id" not in z_fields:
+            z_fields["id"] = make_id("zone")
+        if "name" not in z_fields:
+            z_fields["name"] = "Zone"
+        for coord in ("x", "y", "w", "h"):
+            if coord not in z_fields:
+                z_fields[coord] = 0.25 if coord in ("x", "y") else 0.5
+        zones.append(Zone(**z_fields).clamped())
+    return zones
+
+
+def _deserialize_slide(raw: dict[str, Any]) -> Any:
+    """Deserialize a single Slide with backward compatibility for legacy saved data."""
+    from .slides import Slide
+
+    s_fields = {k: v for k, v in raw.items() if k in Slide.__dataclass_fields__}
+    if "id" not in s_fields:
+        s_fields["id"] = make_id("slide")
+    # Preserve explicit user overrides; default missing show_text to False.
+    s_fields["show_text"] = bool(raw.get("show_text", False))
+    s_fields["use_global_zones"] = bool(raw.get("use_global_zones", True))
+    s_fields["custom_zones"] = _deserialize_zone_list(raw.get("custom_zones"))
+
+    # Per-slide analysis settings (backward compatible: legacy slides inherit global analysis).
+    s_fields["use_global_analysis"] = bool(raw.get("use_global_analysis", True))
+    raw_ca = raw.get("custom_analysis")
+    if isinstance(raw_ca, dict):
+        s_fields["custom_analysis"] = _deserialize_look(raw_ca)
+    else:
+        s_fields["custom_analysis"] = None
+    return Slide(**s_fields)
+
+
+@dataclass
+class SlideDeckData:
+    """Saved slide deck containing each slide alongside its zones and analysis settings."""
+
+    slides: list[Any] = field(default_factory=list)  # list[Slide]
+    zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
+    look: LookSettings = field(default_factory=LookSettings)
+    auto_advance: bool = False
+    sequence_loop: bool = True
+    version: str = SCHEMA_VERSION
+    migrated_from_legacy: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format": SLIDES_FILE_FORMAT,
+            "version": self.version,
+            "auto_advance": bool(self.auto_advance),
+            "sequence_loop": bool(self.sequence_loop),
+            "zones": [asdict(z.clamped()) for z in self.zones],
+            "look": asdict(self.look),
+            "slides": [asdict(s) for s in self.slides],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SlideDeckData":
+        from .slides import default_slides
+
+        is_legacy = data.get("format") != SLIDES_FILE_FORMAT
+        zones = _deserialize_zone_list(data.get("zones"))
+        if not zones:
+            zones = build_zone_preset("4-Zone Stage Wash")
+
+        slides = [
+            _deserialize_slide(s)
+            for s in (data.get("slides") or [])
+            if isinstance(s, dict)
+        ]
+        if not slides:
+            slides = default_slides()
+
+        return cls(
+            slides=slides,
+            zones=zones,
+            look=_deserialize_look(data.get("look")),
+            auto_advance=bool(data.get("auto_advance", False)),
+            sequence_loop=bool(data.get("sequence_loop", True)),
+            version=str(data.get("version", SCHEMA_VERSION)),
+            migrated_from_legacy=is_legacy,
+        )
+
+    def save_json(self, path: str | Path) -> None:
+        _write_json_atomic(path, self.to_dict())
+
+    @classmethod
+    def load_json(cls, path: str | Path) -> "SlideDeckData":
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Slide file root must be a JSON object.")
+        return cls.from_dict(raw)
+
+
 @dataclass
 class ProjectConfig:
-    """Complete serializable project preset."""
+    """Complete serializable application configuration (persisted across restarts)."""
 
-    version: str = "1.1"
+    version: str = SCHEMA_VERSION
     source_mode: str = "slides"  # "slides" or "video_file"
     video_path: str = ""
     playback_speed: float = 1.0
     loop: bool = True
     muted: bool = False
-    auto_advance: bool = True
+    auto_advance: bool = False
     sequence_loop: bool = True
     slides: list[Any] = field(default_factory=list)  # list[Slide]
     zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
@@ -209,34 +339,39 @@ class ProjectConfig:
 
             self.slides = default_slides()
 
+    def to_slide_deck(self) -> SlideDeckData:
+        return SlideDeckData(
+            slides=[s.copy() if hasattr(s, "copy") else copy.deepcopy(s) for s in self.slides],
+            zones=[z.clamped() for z in self.zones],
+            look=copy.deepcopy(self.look),
+            auto_advance=bool(self.auto_advance),
+            sequence_loop=bool(self.sequence_loop),
+            version=SCHEMA_VERSION,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ProjectConfig":
-        from .slides import Slide, default_slides
+        from .slides import default_slides
 
-        zones = [Zone(**z).clamped() for z in data.get("zones", [])]
+        zones = _deserialize_zone_list(data.get("zones"))
         if not zones:
             zones = build_zone_preset("4-Zone Stage Wash")
 
-        slides: list[Slide] = []
-        for s in data.get("slides", []):
-            s_fields = {k: v for k, v in s.items() if k in Slide.__dataclass_fields__}
-            if "id" not in s_fields:
-                s_fields["id"] = make_id("slide")
-            raw_cz = s_fields.get("custom_zones") or []
-            s_fields["custom_zones"] = [
-                Zone(**{k: v for k, v in cz.items() if k in Zone.__dataclass_fields__}).clamped()
-                for cz in raw_cz
-                if isinstance(cz, dict)
-            ]
-            slides.append(Slide(**s_fields))
+        slides = [
+            _deserialize_slide(s)
+            for s in (data.get("slides") or [])
+            if isinstance(s, dict)
+        ]
         if not slides:
             slides = default_slides()
 
         fixtures: list[Fixture] = []
-        for f in data.get("fixtures", []):
+        for f in (data.get("fixtures") or []):
+            if not isinstance(f, dict):
+                continue
             profile = f.get("profile", "RGBW")
             channels = list(f.get("channels") or FIXTURE_PROFILES.get(profile, ["R", "G", "B"]))
             fixtures.append(
@@ -258,9 +393,7 @@ class ProjectConfig:
                 )
             )
 
-        look_raw = data.get("look", {})
-        look_fields = {k: v for k, v in look_raw.items() if k in LookSettings.__dataclass_fields__}
-        out_raw = data.get("output", {})
+        out_raw = data.get("output") if isinstance(data.get("output"), dict) else {}
         out_fields = {k: v for k, v in out_raw.items() if k in OutputSettings.__dataclass_fields__}
 
         overrides: dict[str, int] = {}
@@ -277,31 +410,65 @@ class ProjectConfig:
             source_mode = "slides"
 
         return cls(
-            version=str(data.get("version", "1.1")),
+            version=str(data.get("version", SCHEMA_VERSION)),
             source_mode=source_mode,
             video_path=str(data.get("video_path", "")),
             playback_speed=max(0.1, min(4.0, float(data.get("playback_speed", 1.0)))),
             loop=bool(data.get("loop", True)),
             muted=bool(data.get("muted", False)),
-            auto_advance=bool(data.get("auto_advance", True)),
+            auto_advance=bool(data.get("auto_advance", False)),
             sequence_loop=bool(data.get("sequence_loop", True)),
             slides=slides,
             zones=zones,
             fixtures=fixtures,
-            look=LookSettings(**look_fields),
+            look=_deserialize_look(data.get("look")),
             output=OutputSettings(**out_fields),
             manual_overrides=overrides,
         )
 
     def save_json(self, path: str | Path) -> None:
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        _write_json_atomic(path, self.to_dict())
 
     @classmethod
     def load_json(cls, path: str | Path) -> "ProjectConfig":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Project config root must be a JSON object.")
         return cls.from_dict(raw)
+
+
+def save_app_state(project: ProjectConfig, path: str | Path) -> bool:
+    """Persist full application configuration atomically; returns True on success."""
+    try:
+        project.version = SCHEMA_VERSION
+        project.save_json(path)
+        return True
+    except Exception:
+        logger.exception("Failed to persist LumenDMX app state to %s", path)
+        return False
+
+
+def load_app_state(path: str | Path) -> tuple[ProjectConfig, bool]:
+    """Load persisted app state safely.
+
+    Returns `(project, restored_from_disk)`. Corrupt files are backed up to
+    `<path>.corrupt` and replaced cleanly with `default_project()` on next save.
+    """
+    target = Path(path)
+    if not target.exists():
+        return default_project(), False
+    try:
+        return ProjectConfig.load_json(target), True
+    except Exception:
+        logger.exception("Failed to load LumenDMX app state from %s; using defaults", target)
+        try:
+            backup = target.with_name(f"{target.name}.corrupt")
+            if backup.exists():
+                backup.unlink()
+            os.replace(target, backup)
+        except OSError:
+            logger.warning("Could not back up corrupt config file %s", target)
+        return default_project(), False
 
 
 def find_address_overlaps(fixtures: list[Fixture]) -> list[tuple[str, str, int]]:

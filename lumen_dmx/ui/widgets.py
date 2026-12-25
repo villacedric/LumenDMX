@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..dmx_mapper import FixtureOutputState
@@ -16,6 +16,7 @@ class VideoZoneCanvas(QWidget):
 
     zonesChanged = Signal(list)  # Emits updated list[Zone]
     zoneSelected = Signal(str)  # Emits selected zone ID
+    zoneContextMenuRequested = Signal(str, object)  # (zone_id or "", global QPoint)
     videoDropped = Signal(str)  # Emits local path when user drops a video file
     emptyClicked = Signal()  # Emits when user clicks the empty placeholder
 
@@ -27,6 +28,7 @@ class VideoZoneCanvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._qimage: QImage | None = None
         self._zones: list[Zone] = []
@@ -346,6 +348,39 @@ class VideoZoneCanvas(QWidget):
         self._drag_orig_zone = None
         self.setCursor(Qt.CursorShape.ArrowCursor)
 
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if not self._show_overlays:
+            return
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            # Keyboard context menu opens at the currently selected zone center.
+            target_id = self._selected_zone_id or ""
+            global_pos = self.mapToGlobal(self.rect().center())
+            for zone in self._zones:
+                if zone.id == target_id:
+                    zr = self._zone_rect(zone, self._compute_video_rect())
+                    global_pos = self.mapToGlobal(zr.center().toPoint())
+                    break
+            self.zoneContextMenuRequested.emit(target_id, global_pos)
+            event.accept()
+            return
+
+        pos = QPointF(event.pos())
+        vrect = self._compute_video_rect()
+        self._video_rect = vrect
+        for idx in range(len(self._zones) - 1, -1, -1):
+            zone = self._zones[idx]
+            zr = self._zone_rect(zone, vrect)
+            if self._hit_zone(zone, zr, pos):
+                self._selected_zone_id = zone.id
+                self.zoneSelected.emit(zone.id)
+                self.update()
+                self.zoneContextMenuRequested.emit(zone.id, event.globalPos())
+                event.accept()
+                return
+
+        self.zoneContextMenuRequested.emit("", event.globalPos())
+        event.accept()
+
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
@@ -530,7 +565,8 @@ class DMXUniverseGrid(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(140)
+        self.setMinimumSize(320, 140)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self._frame: bytes = bytes(512)
 

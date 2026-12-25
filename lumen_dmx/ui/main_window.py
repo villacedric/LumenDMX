@@ -1,12 +1,14 @@
-"""Main lighting-console window with Spotify-inspired minimalist layout, sidebar nav, and per-slide zone routing."""
+"""Main lighting-console window with sidebar navigation, per-slide zones & analysis, Slides save/load, and state persistence."""
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QFileDialog,
     QFrame,
@@ -25,8 +27,15 @@ from PySide6.QtWidgets import (
 
 from ..demo_video import generate_video
 from ..engine import LightingEngine
-from ..models import ProjectConfig, Zone, default_project
-from ..paths import app_data_dir, presets_dir, resource_path
+from ..models import (
+    LookSettings,
+    ProjectConfig,
+    SlideDeckData,
+    Zone,
+    load_app_state,
+    save_app_state,
+)
+from ..paths import app_data_dir, app_state_path, presets_dir, resource_path, slides_dir
 from .fixtures_tab import FixturesTab
 from .output_tab import OutputTab
 from .simple_desk_tab import SimpleDeskTab
@@ -124,7 +133,12 @@ PAGE_TITLES: list[str] = [
 class MainWindow(QMainWindow):
     """Top-level minimalist Spotify-inspired LumenDMX desktop console."""
 
-    def __init__(self, initial_video: str = "", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        initial_video: str = "",
+        state_path: str | Path | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("LumenDMX")
         self.resize(1320, 840)
@@ -133,10 +147,18 @@ class MainWindow(QMainWindow):
         if icon_file.exists():
             self.setWindowIcon(QIcon(str(icon_file)))
 
-        self._project = default_project()
+        self._state_path = Path(state_path) if state_path is not None else app_state_path()
+        self._project, self._restored_state = load_app_state(self._state_path)
+        self._closed = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(500)
+        self._save_timer.timeout.connect(self._persist_state)
+
         self._last_loop_event = 0
         self._last_synced_slide_idx = -1
         self._last_synced_using_global = True
+        self._last_synced_using_global_analysis = True
         self._audio = _OptionalAudioPlayer()
 
         self._engine = LightingEngine(self._project)
@@ -144,7 +166,11 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._wire_signals()
         self._setup_shortcuts()
-        self._sync_analyzer_zone_scope()
+        self._sync_analyzer_scope()
+
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._flush_pending_save)
 
         self._engine.start()
 
@@ -156,6 +182,13 @@ class MainWindow(QMainWindow):
 
         if initial_video:
             self._load_video_path(initial_video)
+        elif (
+            self._restored_state
+            and self._project.source_mode == "video_file"
+            and self._project.video_path
+            and Path(self._project.video_path).exists()
+        ):
+            self._load_video_path(self._project.video_path)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -210,13 +243,13 @@ class MainWindow(QMainWindow):
 
         sb.addStretch(1)
 
-        preset_hdr = QLabel("SHOW PRESETS")
-        preset_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 1px; background: transparent;")
-        sb.addWidget(preset_hdr)
-        self._btn_load_proj = QPushButton("Load Preset...")
-        self._btn_save_proj = QPushButton("Save Preset...")
-        sb.addWidget(self._btn_load_proj)
-        sb.addWidget(self._btn_save_proj)
+        slides_hdr = QLabel("SAVED SLIDES")
+        slides_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 1px; background: transparent;")
+        sb.addWidget(slides_hdr)
+        self._btn_load_slides = QPushButton("Load Slides...")
+        self._btn_save_slides = QPushButton("Save Slides...")
+        sb.addWidget(self._btn_load_slides)
+        sb.addWidget(self._btn_save_slides)
 
         shell.addWidget(sidebar)
 
@@ -244,9 +277,13 @@ class MainWindow(QMainWindow):
         self._status_pill = QLabel("SLIDES · MOCK")
         self._status_pill.setObjectName("StatusPill")
         self._status_pill.setProperty("state", "ok")
+        self._status_pill.setMinimumWidth(118)
+        self._status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._top_fps = QLabel("OUT -- Hz")
         self._top_fps.setObjectName("FpsBadge")
+        self._top_fps.setMinimumWidth(98)
+        self._top_fps.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._btn_blackout = QPushButton("BLACKOUT")
         self._btn_blackout.setObjectName("BlackoutBtn")
@@ -270,6 +307,13 @@ class MainWindow(QMainWindow):
             self._project.look,
             fixtures=self._project.fixtures,
         )
+        self.video_tab.apply_config(
+            self._project.zones,
+            self._project.look,
+            loop=self._project.loop,
+            speed=self._project.playback_speed,
+            muted=self._project.muted,
+        )
         self.fixtures_tab = FixturesTab(self._project.fixtures, self._project.zones)
         self.output_tab = OutputTab(self._project.output)
         self.simple_desk_tab = SimpleDeskTab(
@@ -287,7 +331,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         status = QStatusBar()
-        status.showMessage("Ready — Click any slide to fire it live, or open Analyzer & Zones to click zones, reshape circles, and assign lights.")
+        msg = (
+            "Restored saved configuration."
+            if self._restored_state
+            else "Ready — Click any slide to fire it live, or open Analyzer & Zones to right-click zones and configure analysis."
+        )
+        status.showMessage(msg)
         self.setStatusBar(status)
 
     def switch_page(self, index: int) -> None:
@@ -300,9 +349,9 @@ class MainWindow(QMainWindow):
     def _wire_signals(self) -> None:
         self._nav_group.idClicked.connect(self.switch_page)
 
-        # Top bar & sidebar presets
-        self._btn_load_proj.clicked.connect(self._load_project_dialog)
-        self._btn_save_proj.clicked.connect(self._save_project_dialog)
+        # Sidebar saved slides
+        self._btn_load_slides.clicked.connect(self._load_slides_dialog)
+        self._btn_save_slides.clicked.connect(self._save_slides_dialog)
         self._btn_quick_play.clicked.connect(self._on_play_toggled)
         self._btn_blackout.toggled.connect(self._set_blackout)
 
@@ -316,6 +365,7 @@ class MainWindow(QMainWindow):
         self.slides_tab.loopChanged.connect(self._on_seq_loop_changed)
         self.slides_tab.useSlidesModeRequested.connect(self._on_use_slides_mode)
         self.slides_tab.editSlideZonesRequested.connect(self._on_edit_slide_zones)
+        self.slides_tab.editSlideAnalysisRequested.connect(self._on_edit_slide_analysis)
 
         # Video / Analyzer tab
         self.video_tab.openVideoRequested.connect(self._open_video_dialog)
@@ -330,6 +380,7 @@ class MainWindow(QMainWindow):
         self.video_tab.zonesChanged.connect(self._on_zones_changed)
         self.video_tab.fixtureZoneAssigned.connect(self._on_fixture_zone_assigned)
         self.video_tab.slideZoneScopeToggled.connect(self._on_slide_zone_scope_toggled)
+        self.video_tab.slideAnalysisScopeToggled.connect(self._on_slide_analysis_scope_toggled)
 
         # Fixtures tab
         self.fixtures_tab.fixturesChanged.connect(self._on_fixtures_changed)
@@ -337,6 +388,7 @@ class MainWindow(QMainWindow):
         # Output tab
         self.output_tab.connectRequested.connect(self._on_output_connect)
         self.output_tab.disconnectRequested.connect(self._on_output_disconnect)
+        self.output_tab.settingsChanged.connect(self._on_output_settings_changed)
 
         # Simple Desk tab
         self.simple_desk_tab.overrideChanged.connect(self._on_override_changed)
@@ -362,7 +414,34 @@ class MainWindow(QMainWindow):
         )
 
     # ------------------------------------------------------------------
-    # Per-Slide & Global Zone Routing Helpers
+    # Persistent App State (Auto-Save + Flush on Quit)
+    # ------------------------------------------------------------------
+
+    def _collect_project(self) -> ProjectConfig:
+        self._project.slides = self.slides_tab.current_slides()
+        self._project.fixtures = self.fixtures_tab.current_fixtures()
+        self._project.output = self.output_tab.current_settings()
+        self._project.manual_overrides = self.simple_desk_tab.current_overrides()
+        return self._project
+
+    def _schedule_save(self) -> None:
+        if self._closed:
+            return
+        self._save_timer.start()
+
+    def _persist_state(self) -> bool:
+        ok = save_app_state(self._collect_project(), self._state_path)
+        if not ok:
+            self.statusBar().showMessage(f"Warning: could not save app state to {self._state_path.name}")
+        return ok
+
+    def _flush_pending_save(self) -> None:
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        self._persist_state()
+
+    # ------------------------------------------------------------------
+    # Per-Slide & Global Zone / Analysis Routing Helpers
     # ------------------------------------------------------------------
 
     def _ensure_slide_custom_zones(self, slide) -> None:
@@ -372,11 +451,16 @@ class MainWindow(QMainWindow):
                 for z in self._project.zones
             ]
 
-    def _sync_analyzer_zone_scope(self, snap=None) -> None:
+    def _ensure_slide_custom_analysis(self, slide) -> None:
+        if slide.custom_analysis is None:
+            slide.custom_analysis = copy.deepcopy(self._project.look)
+
+    def _sync_analyzer_scope(self, snap=None, slide_index: int | None = None) -> None:
         if snap is None:
             snap = self._engine.get_snapshot()
         in_slides = self._project.source_mode == "slides"
-        idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index)) if self._project.slides else 0
+        target_idx = snap.active_slide_index if slide_index is None else slide_index
+        idx = max(0, min(len(self._project.slides) - 1, target_idx)) if self._project.slides else 0
         if in_slides and self._project.slides:
             sl = self._project.slides[idx]
             if not sl.use_global_zones:
@@ -384,14 +468,30 @@ class MainWindow(QMainWindow):
                 self.video_tab.set_zone_scope(
                     sl.custom_zones, using_global=False, slide_title=sl.title, in_slides_mode=True
                 )
-                return
-            self.video_tab.set_zone_scope(
-                self._project.zones, using_global=True, slide_title=sl.title, in_slides_mode=True
-            )
+            else:
+                self.video_tab.set_zone_scope(
+                    self._project.zones, using_global=True, slide_title=sl.title, in_slides_mode=True
+                )
+
+            if not sl.use_global_analysis:
+                self._ensure_slide_custom_analysis(sl)
+                self.video_tab.set_analysis_scope(
+                    sl.custom_analysis, using_global=False, slide_title=sl.title, in_slides_mode=True
+                )
+            else:
+                self.video_tab.set_analysis_scope(
+                    self._project.look, using_global=True, slide_title=sl.title, in_slides_mode=True
+                )
+            self._last_synced_slide_idx = idx
+            self._last_synced_using_global = bool(sl.use_global_zones)
+            self._last_synced_using_global_analysis = bool(sl.use_global_analysis)
             return
 
         self.video_tab.set_zone_scope(
             self._project.zones, using_global=True, slide_title="", in_slides_mode=False
+        )
+        self.video_tab.set_analysis_scope(
+            self._project.look, using_global=True, slide_title="", in_slides_mode=False
         )
 
     # ------------------------------------------------------------------
@@ -403,37 +503,64 @@ class MainWindow(QMainWindow):
             if not s.use_global_zones and not s.custom_zones:
                 self._ensure_slide_custom_zones(s)
                 self.slides_tab.update_slide_zones(i, False, s.custom_zones)
+            if not s.use_global_analysis and s.custom_analysis is None:
+                self._ensure_slide_custom_analysis(s)
+                self.slides_tab.update_slide_analysis(i, False, s.custom_analysis)
         self._project.slides = slides
         self._engine.update_slides(slides)
-        self._sync_analyzer_zone_scope()
+        self._sync_analyzer_scope()
+        self._schedule_save()
 
     def _on_slide_triggered(self, index: int) -> None:
         self._audio.pause()
         self._project.source_mode = "slides"
         if 0 <= index < len(self._project.slides):
             sl = self._project.slides[index]
-            if not sl.use_global_zones:
+            dirty = False
+            if not sl.use_global_zones and not sl.custom_zones:
                 self._ensure_slide_custom_zones(sl)
+                dirty = True
+            if not sl.use_global_analysis and sl.custom_analysis is None:
+                self._ensure_slide_custom_analysis(sl)
+                dirty = True
+            if dirty:
                 self._engine.update_slides(self._project.slides)
         self._engine.go_to_slide(index, trigger_transition=True)
-        self._sync_analyzer_zone_scope()
+        self._sync_analyzer_scope(slide_index=index)
+        self._schedule_save()
 
-    def _on_edit_slide_zones(self, index: int) -> None:
+    def _jump_to_slide_editor(self, index: int, panel_key: str) -> None:
         if 0 <= index < len(self._project.slides):
             sl = self._project.slides[index]
             if not sl.use_global_zones:
                 self._ensure_slide_custom_zones(sl)
+            if not sl.use_global_analysis:
+                self._ensure_slide_custom_analysis(sl)
             self._engine.update_slides(self._project.slides)
             self._engine.go_to_slide(index, trigger_transition=True)
             self._project.source_mode = "slides"
             self.slides_tab.update_slide_zones(index, sl.use_global_zones, sl.custom_zones)
+            self.slides_tab.update_slide_analysis(index, sl.use_global_analysis, sl.custom_analysis)
             self.video_tab.set_zone_scope(
                 self._project.zones if sl.use_global_zones else sl.custom_zones,
                 using_global=sl.use_global_zones,
                 slide_title=sl.title,
                 in_slides_mode=True,
             )
+            self.video_tab.set_analysis_scope(
+                self._project.look if sl.use_global_analysis else sl.custom_analysis,
+                using_global=sl.use_global_analysis,
+                slide_title=sl.title,
+                in_slides_mode=True,
+            )
+        self.video_tab.select_panel(panel_key)
         self.switch_page(1)
+
+    def _on_edit_slide_zones(self, index: int) -> None:
+        self._jump_to_slide_editor(index, "zones")
+
+    def _on_edit_slide_analysis(self, index: int) -> None:
+        self._jump_to_slide_editor(index, "analysis")
 
     def _on_slide_zone_scope_toggled(self, use_global: bool) -> None:
         if self._project.source_mode != "slides" or not self._project.slides:
@@ -446,7 +573,22 @@ class MainWindow(QMainWindow):
             self._ensure_slide_custom_zones(sl)
         self._engine.update_slides(self._project.slides)
         self.slides_tab.update_slide_zones(idx, sl.use_global_zones, sl.custom_zones)
-        self._sync_analyzer_zone_scope(snap)
+        self._sync_analyzer_scope(snap)
+        self._schedule_save()
+
+    def _on_slide_analysis_scope_toggled(self, use_global: bool) -> None:
+        if self._project.source_mode != "slides" or not self._project.slides:
+            return
+        snap = self._engine.get_snapshot()
+        idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index))
+        sl = self._project.slides[idx]
+        sl.use_global_analysis = bool(use_global)
+        if not use_global:
+            self._ensure_slide_custom_analysis(sl)
+        self._engine.update_slides(self._project.slides)
+        self.slides_tab.update_slide_analysis(idx, sl.use_global_analysis, sl.custom_analysis)
+        self._sync_analyzer_scope(snap)
+        self._schedule_save()
 
     def _on_prev_slide(self) -> None:
         if self._project.source_mode != "slides":
@@ -461,16 +603,19 @@ class MainWindow(QMainWindow):
     def _on_auto_advance_changed(self, enabled: bool) -> None:
         self._project.auto_advance = enabled
         self._engine.set_auto_advance(enabled)
+        self._schedule_save()
 
     def _on_seq_loop_changed(self, loop: bool) -> None:
         self._project.sequence_loop = loop
         self._engine.set_sequence_loop(loop)
+        self._schedule_save()
 
     def _on_use_slides_mode(self) -> None:
         self._audio.pause()
         self._project.source_mode = "slides"
         self._engine.set_source_mode("slides")
-        self._sync_analyzer_zone_scope()
+        self._sync_analyzer_scope()
+        self._schedule_save()
         self.statusBar().showMessage("Live source switched to Slide Deck.")
 
     # ------------------------------------------------------------------
@@ -495,7 +640,8 @@ class MainWindow(QMainWindow):
             self._audio.load(path)
             self._audio.set_muted(self._project.muted)
             self._audio.set_speed(self._project.playback_speed)
-            self._sync_analyzer_zone_scope()
+            self._sync_analyzer_scope()
+            self._schedule_save()
             self.statusBar().showMessage(f"Loaded video file: {Path(path).name}")
         else:
             self.statusBar().showMessage(err)
@@ -531,19 +677,34 @@ class MainWindow(QMainWindow):
     def _on_loop_changed(self, loop: bool) -> None:
         self._project.loop = loop
         self._engine.set_loop(loop)
+        self._schedule_save()
 
     def _on_speed_changed(self, speed: float) -> None:
         self._project.playback_speed = speed
         self._engine.set_playback_speed(speed)
         self._audio.set_speed(speed)
+        self._schedule_save()
 
     def _on_mute_changed(self, muted: bool) -> None:
         self._project.muted = muted
         self._audio.set_muted(muted)
+        self._schedule_save()
 
-    def _on_look_changed(self, look) -> None:
-        self._project.look = look
-        self._engine.update_look(look)
+    def _on_look_changed(self, look: LookSettings) -> None:
+        snap = self._engine.get_snapshot()
+        if self._project.source_mode == "slides" and self._project.slides:
+            idx = max(0, min(len(self._project.slides) - 1, snap.active_slide_index))
+            sl = self._project.slides[idx]
+            if not sl.use_global_analysis:
+                sl.custom_analysis = LookSettings(**look.__dict__)
+                self._engine.update_slides(self._project.slides)
+                self.slides_tab.update_slide_analysis(idx, False, sl.custom_analysis)
+                self._schedule_save()
+                return
+
+        self._project.look = LookSettings(**look.__dict__)
+        self._engine.update_look(self._project.look)
+        self._schedule_save()
 
     def _on_zones_changed(self, zones: list) -> None:
         snap = self._engine.get_snapshot()
@@ -554,11 +715,13 @@ class MainWindow(QMainWindow):
                 sl.custom_zones = [z.clamped() for z in zones]
                 self._engine.update_slides(self._project.slides)
                 self.slides_tab.update_slide_zones(idx, False, sl.custom_zones)
+                self._schedule_save()
                 return
 
         self._project.zones = [z.clamped() for z in zones]
         self._engine.update_zones(self._project.zones)
         self.fixtures_tab.set_zones(self._project.zones)
+        self._schedule_save()
 
     def _on_fixture_zone_assigned(self, fixture_id: str, zone_id: object) -> None:
         for fx in self._project.fixtures:
@@ -567,16 +730,23 @@ class MainWindow(QMainWindow):
                 break
         self._engine.update_fixtures(self._project.fixtures)
         self.fixtures_tab.apply_fixtures(self._project.fixtures)
+        self._schedule_save()
 
     def _on_fixtures_changed(self, fixtures: list) -> None:
         self._project.fixtures = fixtures
         self._engine.update_fixtures(fixtures)
         self.video_tab.set_fixtures(fixtures)
         self.simple_desk_tab.set_fixtures(fixtures)
+        self._schedule_save()
+
+    def _on_output_settings_changed(self, settings) -> None:
+        self._project.output = settings
+        self._schedule_save()
 
     def _on_output_connect(self, settings) -> None:
         self._project.output = settings
         ok, err = self._engine.configure_output(settings, reconnect=True)
+        self._persist_state()
         if ok:
             self.statusBar().showMessage(f"Connected output backend: {settings.backend}")
         else:
@@ -593,10 +763,12 @@ class MainWindow(QMainWindow):
         else:
             self._project.manual_overrides[str(ch)] = int(val)
             self._engine.set_manual_override(ch, int(val))
+        self._schedule_save()
 
     def _on_clear_overrides(self) -> None:
         self._project.manual_overrides.clear()
         self._engine.clear_manual_overrides()
+        self._schedule_save()
 
     def _set_blackout(self, active: bool) -> None:
         self._engine.set_blackout(active)
@@ -609,67 +781,82 @@ class MainWindow(QMainWindow):
         )
 
     # ------------------------------------------------------------------
-    # JSON Presets
+    # Save / Load Slides (with Zones & Analysis Settings)
     # ------------------------------------------------------------------
 
-    def _collect_project(self) -> ProjectConfig:
-        self._project.slides = self.slides_tab.current_slides()
-        self._project.look = self.video_tab.current_look()
-        self._project.fixtures = self.fixtures_tab.current_fixtures()
-        self._project.output = self.output_tab.current_settings()
-        self._project.manual_overrides = self.simple_desk_tab.current_overrides()
-        return self._project
+    def _apply_slide_deck(self, deck: SlideDeckData) -> None:
+        """Restore slides, shared zones, shared analysis settings, and sequence flags without wiping fixtures/output."""
+        self._project.slides = [s.copy() for s in deck.slides]
+        self._project.zones = [z.clamped() for z in deck.zones]
+        self._project.look = copy.deepcopy(deck.look)
+        self._project.auto_advance = bool(deck.auto_advance)
+        self._project.sequence_loop = bool(deck.sequence_loop)
+        self._project.source_mode = "slides"
 
-    def _save_project_dialog(self) -> None:
-        default_file = str(presets_dir() / "preset.lumendmx.json")
+        self.slides_tab.apply_config(
+            self._project.slides,
+            self._project.auto_advance,
+            self._project.sequence_loop,
+        )
+        self.video_tab.apply_config(
+            self._project.zones,
+            self._project.look,
+            loop=self._project.loop,
+            speed=self._project.playback_speed,
+            muted=self._project.muted,
+        )
+        self.fixtures_tab.set_zones(self._project.zones)
+        self._engine.update_zones(self._project.zones)
+        self._engine.update_look(self._project.look)
+        self._engine.update_slides(self._project.slides)
+        self._engine.set_auto_advance(self._project.auto_advance)
+        self._engine.set_sequence_loop(self._project.sequence_loop)
+        self._engine.set_source_mode("slides")
+        self._engine.go_to_slide(0, trigger_transition=False)
+        self._sync_analyzer_scope()
+        self._persist_state()
+
+    def _save_slides_dialog(self) -> None:
+        default_file = str(slides_dir() / "show.slides.json")
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save LumenDMX Project Preset",
+            "Save LumenDMX Slides",
             default_file,
-            "JSON Presets (*.json);;All Files (*)",
+            "LumenDMX Slides (*.slides.json *.json);;All Files (*)",
         )
         if not path:
             return
         try:
-            self._collect_project().save_json(path)
-            self.statusBar().showMessage(f"Saved preset: {Path(path).name}")
+            self._collect_project().to_slide_deck().save_json(path)
+            self.statusBar().showMessage(f"Saved slides (with zones & analysis): {Path(path).name}")
         except Exception as exc:
-            QMessageBox.critical(self, "Save Failed", f"Could not save preset:\n{exc}")
+            QMessageBox.critical(self, "Save Failed", f"Could not save slides:\n{exc}")
 
-    def _load_project_dialog(self) -> None:
+    def _load_slides_dialog(self) -> None:
+        start_dir = slides_dir()
+        if not any(start_dir.glob("*.json")) and any(presets_dir().glob("*.json")):
+            start_dir = presets_dir()
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Load LumenDMX Project Preset",
-            str(presets_dir()),
-            "JSON Presets (*.json);;All Files (*)",
+            "Load LumenDMX Slides",
+            str(start_dir),
+            "LumenDMX Slides (*.slides.json *.json);;All Files (*)",
         )
         if not path:
             return
         try:
-            cfg = ProjectConfig.load_json(path)
+            deck = SlideDeckData.load_json(path)
         except Exception as exc:
-            QMessageBox.critical(self, "Load Failed", f"Could not load preset:\n{exc}")
+            QMessageBox.critical(self, "Load Failed", f"Could not load slides:\n{exc}")
             return
 
-        self._project = cfg
-        self.slides_tab.apply_config(cfg.slides, cfg.auto_advance, cfg.sequence_loop)
-        self.video_tab.apply_config(cfg.zones, cfg.look, cfg.loop, cfg.playback_speed, cfg.muted)
-        self.video_tab.set_fixtures(cfg.fixtures)
-        self.fixtures_tab.set_zones(cfg.zones)
-        self.fixtures_tab.apply_fixtures(cfg.fixtures)
-        self.output_tab.apply_settings(cfg.output)
-        self.simple_desk_tab.set_fixtures(cfg.fixtures)
-        self.simple_desk_tab.apply_overrides(cfg.manual_overrides)
-        self._engine.apply_project(cfg)
-        self._sync_analyzer_zone_scope()
-
-        if cfg.source_mode == "video_file" and cfg.video_path:
-            if Path(cfg.video_path).exists():
-                self._load_video_path(cfg.video_path)
-            else:
-                self.statusBar().showMessage(f"Preset loaded (missing video: {cfg.video_path})")
+        self._apply_slide_deck(deck)
+        if deck.migrated_from_legacy:
+            self.statusBar().showMessage(
+                f"Migrated slides from legacy file: {Path(path).name} (fixtures & output preserved)"
+            )
         else:
-            self.statusBar().showMessage(f"Loaded preset: {Path(path).name}")
+            self.statusBar().showMessage(f"Loaded slides: {Path(path).name}")
 
     # ------------------------------------------------------------------
     # Live Snapshot Tick
@@ -682,17 +869,19 @@ class MainWindow(QMainWindow):
             self._last_loop_event = snap.looped_event
             self._audio.seek_ms(0)
 
-        # Keep Analyzer & Zones canvas synced when auto-advance steps onto a slide with custom zones
+        # Keep Analyzer & Zones canvas + analysis controls synced when active slide changes
         if (
             snap.source_mode == "slides"
             and (
                 snap.active_slide_index != self._last_synced_slide_idx
                 or snap.active_slide_using_global_zones != self._last_synced_using_global
+                or snap.active_slide_using_global_analysis != self._last_synced_using_global_analysis
             )
         ):
             self._last_synced_slide_idx = snap.active_slide_index
             self._last_synced_using_global = snap.active_slide_using_global_zones
-            self._sync_analyzer_zone_scope(snap)
+            self._last_synced_using_global_analysis = snap.active_slide_using_global_analysis
+            self._sync_analyzer_scope(snap)
 
         self.slides_tab.update_snapshot(snap)
         self.video_tab.update_snapshot(snap)
@@ -701,20 +890,24 @@ class MainWindow(QMainWindow):
 
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
         if snap.blackout:
-            self._status_pill.setText("BLACKOUT")
-            self._set_pill_state("error")
+            pill_text, pill_state = "BLACKOUT", "error"
         elif snap.backend_connected:
-            self._status_pill.setText(f"{src_tag} · {snap.backend_id.upper()}")
-            self._set_pill_state("ok")
+            pill_text, pill_state = f"{src_tag} · {snap.backend_id.upper()}", "ok"
         elif snap.error_message:
-            self._status_pill.setText(f"{snap.backend_id.upper()} ERROR")
-            self._set_pill_state("error")
+            pill_text, pill_state = f"{snap.backend_id.upper()} ERROR", "error"
         else:
-            self._status_pill.setText("OFFLINE")
-            self._set_pill_state("")
+            pill_text, pill_state = "OFFLINE", ""
 
-        self._top_fps.setText(f"OUT {snap.output_fps:4.1f} Hz")
-        self._btn_quick_play.setText("Pause" if snap.playing else "Play")
+        if self._status_pill.text() != pill_text:
+            self._status_pill.setText(pill_text)
+        self._set_pill_state(pill_state)
+
+        fps_text = f"OUT {snap.output_fps:4.1f} Hz"
+        if self._top_fps.text() != fps_text:
+            self._top_fps.setText(fps_text)
+        play_text = "Pause" if snap.playing else "Play"
+        if self._btn_quick_play.text() != play_text:
+            self._btn_quick_play.setText(play_text)
 
     def _set_pill_state(self, state: str) -> None:
         if self._status_pill.property("state") != state:
@@ -723,6 +916,8 @@ class MainWindow(QMainWindow):
             self._status_pill.style().polish(self._status_pill)
 
     def closeEvent(self, event) -> None:
+        self._closed = True
+        self._flush_pending_save()
         self._poll_timer.stop()
         self._audio.stop()
         self._engine.stop()

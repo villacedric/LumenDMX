@@ -59,8 +59,9 @@ class EngineSnapshot:
     slide_elapsed_s: float = 0.0
     slide_duration_s: float = 0.0
     slide_playing: bool = True
-    auto_advance: bool = True
+    auto_advance: bool = False
     active_slide_using_global_zones: bool = True
+    active_slide_using_global_analysis: bool = True
     active_zones: list[Zone] = field(default_factory=list)
     position_frame: int = 0
     frame_count: int = 0
@@ -124,6 +125,7 @@ class LightingEngine:
         self._current_bgr: np.ndarray | None = None
         self._current_rgb_preview: np.ndarray | None = None
         self._last_analysis: FrameAnalysis | None = None
+        self._last_analysis_params: tuple[int, float, float] | None = None
         self._video_error: str = ""
         self._output_error: str = ""
         self._looped_event: int = 0
@@ -404,6 +406,7 @@ class LightingEngine:
     ) -> None:
         active_dur = 0.0
         using_global = True
+        using_global_analysis = True
         active_zones = [z.clamped() for z in self._zones]
         if self._slides and 0 <= self._active_slide_index < len(self._slides):
             sl = self._slides[self._active_slide_index]
@@ -412,6 +415,7 @@ class LightingEngine:
                 using_global = bool(sl.use_global_zones)
                 if not using_global and sl.custom_zones:
                     active_zones = [z.clamped() for z in sl.custom_zones]
+                using_global_analysis = bool(sl.use_global_analysis) or sl.custom_analysis is None
 
         is_playing = self._slide_playing if self._source_mode == "slides" else self._playing
         snap = EngineSnapshot(
@@ -427,6 +431,7 @@ class LightingEngine:
             slide_playing=self._slide_playing,
             auto_advance=self._auto_advance,
             active_slide_using_global_zones=using_global,
+            active_slide_using_global_analysis=using_global_analysis,
             active_zones=active_zones,
             position_frame=self._analyzer.position_frame,
             frame_count=self._analyzer.frame_count,
@@ -556,6 +561,8 @@ class LightingEngine:
                         active_sl = self._slides[self._active_slide_index]
                         if not active_sl.use_global_zones and active_sl.custom_zones:
                             zones = [z.clamped() for z in active_sl.custom_zones]
+                        if not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
+                            look = copy.deepcopy(active_sl.custom_analysis)
                 else:
                     # Handle scrub/seek immediately
                     if pending_seek is not None and self._analyzer.is_open:
@@ -591,6 +598,13 @@ class LightingEngine:
 
                 self._force_reanalyze = False
                 current_bgr = self._current_bgr
+                analysis_params = (
+                    int(look.dominant_count),
+                    float(look.motion_weight),
+                    float(look.motion_sensitivity),
+                )
+                if analysis_params != self._last_analysis_params:
+                    force_reanalyze = True
 
                 if current_bgr is not None and (new_frame_ready or force_reanalyze):
                     self._last_analysis = self._analyzer.analyze_frame(
@@ -600,6 +614,7 @@ class LightingEngine:
                         motion_weight=look.motion_weight,
                         motion_sensitivity=look.motion_sensitivity,
                     )
+                    self._last_analysis_params = analysis_params
                     ana_fps_counter += 1
 
                 analysis = self._last_analysis

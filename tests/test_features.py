@@ -1,0 +1,431 @@
+"""Tests for per-slide analysis, right-side dropdowns, zone context menu, output stability, defaults, Slides save/load, and restart persistence."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication, QGroupBox, QLineEdit, QScrollArea
+
+from lumen_dmx.dmx_output import BACKEND_CHOICES
+from lumen_dmx.engine import EngineSnapshot, LightingEngine
+from lumen_dmx.models import (
+    SLIDES_FILE_FORMAT,
+    Fixture,
+    LookSettings,
+    OutputSettings,
+    ProjectConfig,
+    SlideDeckData,
+    Zone,
+    default_project,
+    load_app_state,
+    save_app_state,
+)
+from lumen_dmx.slides import Slide, default_slides
+from lumen_dmx.ui.main_window import MainWindow
+from lumen_dmx.ui.output_tab import OutputTab
+from lumen_dmx.ui.slides_tab import SlidesTab
+from lumen_dmx.ui.video_tab import VideoTab, clamp_popup_position
+
+
+@pytest.fixture(scope="module")
+def qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    return app
+
+
+# ---------------------------------------------------------------------------
+# 1. Default off for auto_advance and show_text (with override preservation)
+# ---------------------------------------------------------------------------
+
+def test_defaults_off_for_auto_advance_and_show_text(tmp_path: Path) -> None:
+    proj = default_project()
+    assert proj.auto_advance is False
+    assert all(s.show_text is False for s in proj.slides)
+    assert Slide(id="s_new").show_text is False
+    assert EngineSnapshot().auto_advance is False
+
+    # Legacy JSON omitting auto_advance and show_text defaults both to False
+    legacy_path = tmp_path / "legacy_omit.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "slides": [{"id": "old1", "title": "Old Slide", "text": "HELLO"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_legacy = ProjectConfig.load_json(legacy_path)
+    assert loaded_legacy.auto_advance is False
+    assert loaded_legacy.slides[0].show_text is False
+
+    # Explicit user overrides (True) MUST be preserved on reload
+    override_path = tmp_path / "user_overrides.json"
+    override_path.write_text(
+        json.dumps(
+            {
+                "version": "1.1",
+                "auto_advance": True,
+                "slides": [{"id": "ovr1", "title": "Lyric Slide", "show_text": True}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_ovr = ProjectConfig.load_json(override_path)
+    assert loaded_ovr.auto_advance is True
+    assert loaded_ovr.slides[0].show_text is True
+
+
+# ---------------------------------------------------------------------------
+# 2. Configurable analysis per slide (model, engine, backward compatibility)
+# ---------------------------------------------------------------------------
+
+def test_per_slide_analysis_model_engine_and_backward_compat(tmp_path: Path) -> None:
+    # Backward compatibility: legacy slide without use_global_analysis/custom_analysis
+    legacy = {
+        "slides": [{"id": "legacy_s", "title": "Legacy", "color_a": "#ff0000", "color_b": "#ff0000"}]
+    }
+    p_legacy = tmp_path / "legacy.json"
+    p_legacy.write_text(json.dumps(legacy), encoding="utf-8")
+    loaded = ProjectConfig.load_json(p_legacy)
+    assert loaded.slides[0].use_global_analysis is True
+    assert loaded.slides[0].custom_analysis is None
+
+    # Slide.copy() and Slide.clone() must deep-copy custom_analysis & custom_zones
+    s = Slide(
+        id="s1",
+        title="Custom",
+        use_global_zones=False,
+        custom_zones=[Zone("z1", "Spot", 0.1, 0.1, 0.4, 0.4, 0.2, "circle")],
+        use_global_analysis=False,
+        custom_analysis=LookSettings(global_mode="dominant", dominant_count=6, master_dimmer=0.25),
+    )
+    s_copy = s.copy()
+    s_copy.custom_analysis.dominant_count = 2
+    s_copy.custom_zones[0].name = "Changed"
+    assert s.custom_analysis.dominant_count == 6
+    assert s.custom_zones[0].name == "Spot"
+
+    s_clone = s.clone()
+    assert s_clone.id != s.id
+    assert s_clone.custom_analysis.dominant_count == 6
+
+    # Engine applies per-slide custom analysis (e.g. dominant_count=6 and master_dimmer=0.05 vs global 1.0)
+    proj = default_project()
+    proj.look.dominant_count = 2
+    proj.look.master_dimmer = 1.0
+    proj.look.attack_ms = 0.0
+    proj.look.smoothing_ms = 0.0
+    proj.slides[0].use_global_analysis = True
+    proj.slides[1].use_global_analysis = False
+    proj.slides[1].custom_analysis = LookSettings(
+        global_mode="dominant",
+        dominant_count=6,
+        master_dimmer=0.05,
+        attack_ms=0.0,
+        smoothing_ms=0.0,
+        motion_enabled=False,
+    )
+
+    engine = LightingEngine(proj)
+    engine.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            snap0 = engine.get_snapshot()
+            if snap0.analysis is not None and len(snap0.analysis.dominant_colors) == 2:
+                break
+            time.sleep(0.03)
+        snap0 = engine.get_snapshot()
+        assert snap0.active_slide_using_global_analysis is True
+        assert snap0.analysis is not None and len(snap0.analysis.dominant_colors) == 2
+
+        engine.go_to_slide(1, trigger_transition=False)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            snap1 = engine.get_snapshot()
+            if (
+                snap1.active_slide_index == 1
+                and snap1.analysis is not None
+                and len(snap1.analysis.dominant_colors) == 6
+            ):
+                break
+            time.sleep(0.03)
+        snap1 = engine.get_snapshot()
+        assert snap1.active_slide_using_global_analysis is False
+        assert snap1.analysis is not None and len(snap1.analysis.dominant_colors) == 6
+        # Low master dimmer on slide 1 keeps output much dimmer than slide 0
+        assert max(snap1.dmx_frame) < 40
+    finally:
+        engine.stop()
+
+
+# ---------------------------------------------------------------------------
+# 3. Save Slides (with zones & analysis) instead of Presets + legacy migration
+# ---------------------------------------------------------------------------
+
+def test_save_and_load_slides_deck_with_legacy_migration(tmp_path: Path) -> None:
+    proj = default_project()
+    proj.zones = [Zone("z_shared", "Shared", 0.1, 0.1, 0.8, 0.8, 0.3, "rect")]
+    proj.look = LookSettings(global_mode="region", saturation=1.4, dominant_count=3)
+    proj.slides[0].title = "Opener"
+    proj.slides[0].use_global_zones = False
+    proj.slides[0].custom_zones = [Zone("z_op", "Circle Opener", 0.2, 0.2, 0.6, 0.6, 0.2, "circle")]
+    proj.slides[0].use_global_analysis = False
+    proj.slides[0].custom_analysis = LookSettings(global_mode="motion", saturation=2.1, dominant_count=5)
+
+    deck_path = tmp_path / "show.slides.json"
+    proj.to_slide_deck().save_json(deck_path)
+
+    raw = json.loads(deck_path.read_text(encoding="utf-8"))
+    assert raw["format"] == SLIDES_FILE_FORMAT
+    assert "slides" in raw and "zones" in raw and "look" in raw
+    assert "fixtures" not in raw and "output" not in raw
+
+    loaded_deck = SlideDeckData.load_json(deck_path)
+    assert loaded_deck.migrated_from_legacy is False
+    assert loaded_deck.slides[0].title == "Opener"
+    assert loaded_deck.slides[0].custom_zones[0].shape == "circle"
+    assert loaded_deck.slides[0].use_global_analysis is False
+    assert loaded_deck.slides[0].custom_analysis.global_mode == "motion"
+    assert loaded_deck.slides[0].custom_analysis.saturation == pytest.approx(2.1)
+    assert loaded_deck.look.saturation == pytest.approx(1.4)
+
+    # Legacy preset JSON migrates cleanly into SlideDeckData
+    legacy_path = tmp_path / "old_preset.lumendmx.json"
+    legacy_payload = {
+        "version": "1.1",
+        "slides": [{"id": "leg_1", "title": "Legacy Cue", "use_global_zones": False, "custom_zones": [{"id": "cz1", "name": "Left", "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0}]}],
+        "zones": [{"id": "zg1", "name": "All", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}],
+        "look": {"global_mode": "dominant", "dominant_count": 3},
+        "fixtures": [{"id": "f9", "name": "Old Fix", "address": 50}],
+    }
+    legacy_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+    migrated = SlideDeckData.load_json(legacy_path)
+    assert migrated.migrated_from_legacy is True
+    assert migrated.slides[0].title == "Legacy Cue"
+    assert migrated.slides[0].use_global_zones is False
+    assert migrated.slides[0].use_global_analysis is True
+    assert migrated.slides[0].custom_analysis is None
+    assert migrated.slides[0].show_text is False
+    assert migrated.auto_advance is False
+
+
+# ---------------------------------------------------------------------------
+# 4. Right-side dropdown windows & right-click context menu on zones
+# ---------------------------------------------------------------------------
+
+def test_dropdown_panels_and_zone_context_menu(qapp: QApplication) -> None:
+    proj = default_project()
+    vtab = VideoTab(proj.zones, proj.look, fixtures=proj.fixtures)
+    stab = SlidesTab(proj.slides, auto_advance=False)
+
+    # "Selected Zone" group box must be removed from VideoTab's right inspector
+    group_titles = [g.title() for g in vtab.findChildren(QGroupBox)]
+    assert "Selected Zone" not in group_titles
+
+    # Right-side dropdown selectors are outside QScrollArea (no popup clipping)
+    for combo, stack in (
+        (vtab._panel_selector, vtab._panel_stack),
+        (stab._ed_panel_selector, stab._ed_stack),
+    ):
+        assert combo.accessibleName()
+        parent = combo.parentWidget()
+        while parent is not None:
+            assert not isinstance(parent, QScrollArea)
+            parent = parent.parentWidget()
+        assert combo.count() == stack.count()
+        for i in range(combo.count()):
+            combo.setCurrentIndex(i)
+            assert stack.currentIndex() == i
+
+    vtab.select_panel("zones")
+    assert vtab._panel_stack.currentIndex() == 3
+    vtab.select_panel("analysis")
+    assert vtab._panel_stack.currentIndex() == 0
+
+    # Edge-of-screen popup clamping
+    bounds = QRect(0, 0, 1280, 720)
+    size = QSize(260, 320)
+    assert clamp_popup_position(QPoint(1270, 710), size, bounds, margin=4) == QPoint(1015, 395)
+    assert clamp_popup_position(QPoint(-20, -15), size, bounds, margin=4) == QPoint(4, 4)
+
+    # Context menu builds zone controls and dismisses on Escape even when QLineEdit has focus
+    zone_id = proj.zones[0].id
+    menu = vtab._build_zone_context_menu(zone_id)
+    action_texts = [a.text() for a in menu.actions() if a.text()]
+    assert any("Rectangle" in t for t in action_texts)
+    assert any("Circle" in t for t in action_texts)
+    assert "Assigned Fixtures" in action_texts
+    assert "+ Add Zone" in action_texts
+    assert "Delete Zone" in action_texts
+
+    menu.popup(QPoint(100, 100))
+    qapp.processEvents()
+    assert menu.isVisible()
+    name_edit = menu.findChild(QLineEdit)
+    assert name_edit is not None
+    esc = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    qapp.sendEvent(name_edit, esc)
+    qapp.processEvents()
+    assert not menu.isVisible()
+
+
+# ---------------------------------------------------------------------------
+# 5. Output panel: no overlap and no resize/shake across ticks & backends
+# ---------------------------------------------------------------------------
+
+def test_output_tab_no_overlap_and_no_shake(qapp: QApplication) -> None:
+    tab = OutputTab(OutputSettings())
+    tab.resize(1020, 620)
+    tab.show()
+    qapp.processEvents()
+
+    # Check every backend (with & without error banner) fits cleanly without widget overlap
+    for bid, _ in BACKEND_CHOICES:
+        s = OutputSettings(
+            backend=bid,
+            serial_port="/dev/cu.usbserial-VERY-LONG-FTDI-ADAPTER-DESCRIPTION-123456789",
+            udmx_device="1:4",
+            udmx_channels=128,
+        )
+        tab.apply_settings(s)
+        snap = EngineSnapshot(
+            backend_id=bid,
+            backend_connected=False,
+            backend_status="Disconnected — very long backend diagnostic status message here",
+            error_message="Connection failed: adapter is busy in another application.",
+            dmx_frame=bytes([i % 256 for i in range(512)]),
+            output_fps=34.8,
+            packets_sent=12345,
+        )
+        tab.update_snapshot(snap)
+        qapp.processEvents()
+
+        # Check top-level Output Diagnostics & Output Transport cards don't overlap each other or heatmap
+        cards = tab.findChildren(QGroupBox)
+        assert len(cards) == 3
+        rects = [c.geometry() for c in cards]
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                assert not rects[i].intersects(rects[j]), f"Overlap in backend={bid}: {rects[i]} vs {rects[j]}"
+
+    # Simulate 60 rapid ticks with changing values/status lengths -> geometry must NOT shake!
+    tab.apply_settings(OutputSettings(backend="mock"))
+    tab.update_snapshot(
+        EngineSnapshot(backend_id="mock", backend_connected=True, backend_status="Mock / Dry-Run", dmx_frame=bytes(512))
+    )
+    qapp.processEvents()
+    baseline = [(c.geometry().x(), c.geometry().y(), c.geometry().width(), c.geometry().height()) for c in tab.findChildren(QGroupBox)]
+
+    for i in range(60):
+        status_str = "OK" if i % 2 == 0 else "Mock / Dry-Run (Active — very long status string)"
+        frame = bytes([(i * 7 + ch) % 256 for ch in range(512)])
+        tab.update_snapshot(
+            EngineSnapshot(
+                backend_id="mock",
+                backend_connected=True,
+                backend_status=status_str,
+                dmx_frame=frame,
+                output_fps=9.5 + (i % 35),
+                packets_sent=10 ** (i % 6),
+            )
+        )
+        qapp.processEvents()
+        current = [(c.geometry().x(), c.geometry().y(), c.geometry().width(), c.geometry().height()) for c in tab.findChildren(QGroupBox)]
+        assert current == baseline, f"OutputTab layout shifted on tick {i}: {baseline} -> {current}"
+
+    tab.close()
+
+
+# ---------------------------------------------------------------------------
+# 6. Persist configurations across app restarts & corrupt-file recovery
+# ---------------------------------------------------------------------------
+
+def test_app_state_persistence_and_restart(qapp: QApplication, tmp_path: Path) -> None:
+    state_file = tmp_path / "config.json"
+
+    # Corrupt file is backed up and falls back cleanly without crashing
+    state_file.write_text("{not valid json!!!", encoding="utf-8")
+    recovered, restored = load_app_state(state_file)
+    assert restored is False
+    assert state_file.with_name("config.json.corrupt").exists()
+    assert recovered.auto_advance is False
+
+    # Session 1: configure output (including unplugged uDMX selector), fixtures, overrides, per-slide analysis & zones
+    win1 = MainWindow(state_path=state_file)
+    try:
+        custom_out = OutputSettings(
+            backend="udmx",
+            udmx_device="2:7",
+            udmx_channels=128,
+            universe=3,
+            refresh_hz=28.0,
+            artnet_host="192.168.1.50",
+            qlc_ws_url="ws://192.168.1.10:9999/qlcplusWS",
+        )
+        win1.output_tab.apply_settings(custom_out)
+        win1._on_output_settings_changed(win1.output_tab.current_settings())
+
+        new_fixtures = [
+            Fixture(id="fx_a", name="Spot Alpha", profile="DRGB", channels=["D", "R", "G", "B"], universe=3, address=17),
+        ]
+        win1.fixtures_tab.apply_fixtures(new_fixtures)
+        win1._on_fixtures_changed(new_fixtures)
+        win1.simple_desk_tab._on_strip_override(12, 200)
+        win1.slides_tab._chk_auto.setChecked(True)
+        win1._on_slide_analysis_scope_toggled(False)
+        win1._on_look_changed(LookSettings(global_mode="motion", saturation=1.85, dominant_count=5))
+        win1._on_slide_zone_scope_toggled(False)
+
+        # Verify sidebar labels refactored from Presets -> Slides
+        assert win1._btn_save_slides.text() == "Save Slides..."
+        assert win1._btn_load_slides.text() == "Load Slides..."
+    finally:
+        win1.close()
+
+    assert state_file.exists()
+
+    # Session 2: reopen MainWindow from the same state_file -> everything restored!
+    win2 = MainWindow(state_path=state_file)
+    try:
+        out2 = win2.output_tab.current_settings()
+        assert out2.backend == "udmx"
+        assert out2.udmx_device == "2:7"
+        assert out2.udmx_channels == 128
+        assert out2.universe == 3
+        assert out2.refresh_hz == pytest.approx(28.0)
+        assert out2.artnet_host == "192.168.1.50"
+
+        fx2 = win2.fixtures_tab.current_fixtures()
+        assert len(fx2) == 1
+        assert fx2[0].name == "Spot Alpha"
+        assert fx2[0].universe == 3 and fx2[0].address == 17
+
+        assert win2.simple_desk_tab.current_overrides() == {"12": 200}
+        assert win2._project.auto_advance is True
+        assert win2._project.slides[0].use_global_analysis is False
+        assert win2._project.slides[0].custom_analysis.global_mode == "motion"
+        assert win2._project.slides[0].custom_analysis.saturation == pytest.approx(1.85)
+        assert win2._project.slides[0].use_global_zones is False
+
+        # Loading a Slides file must preserve hardware output and fixtures!
+        deck_file = tmp_path / "alt.slides.json"
+        alt_proj = default_project()
+        alt_proj.slides[0].title = "Restored Deck Slide"
+        alt_proj.to_slide_deck().save_json(deck_file)
+        win2._apply_slide_deck(SlideDeckData.load_json(deck_file))
+        assert win2.slides_tab.current_slides()[0].title == "Restored Deck Slide"
+        assert win2.fixtures_tab.current_fixtures()[0].name == "Spot Alpha"
+        assert win2.output_tab.current_settings().backend == "udmx"
+        assert win2.output_tab.current_settings().udmx_device == "2:7"
+    finally:
+        win2.close()

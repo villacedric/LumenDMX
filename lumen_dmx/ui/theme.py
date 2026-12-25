@@ -146,8 +146,8 @@ QGroupBox {
     background-color: #181818;
     border: 1px solid #242424;
     border-radius: 8px;
-    margin-top: 10px;
-    padding: 14px 10px 10px 10px;
+    margin-top: 12px;
+    padding: 18px 12px 12px 12px;
     font-weight: 700;
     color: #ffffff;
 }
@@ -161,6 +161,13 @@ QGroupBox::title {
     color: #b3b3b3;
     background-color: #181818;
     letter-spacing: 0.4px;
+}
+
+QGroupBox QLabel,
+QGroupBox QCheckBox,
+QStackedWidget,
+QStackedWidget > QWidget {
+    background: transparent;
 }
 
 QFrame#InspectorCard {
@@ -303,10 +310,68 @@ QComboBox::drop-down {
 
 QComboBox QAbstractItemView {
     background-color: #242424;
-    border: 1px solid #3a3a3a;
+    border: 1px solid #3f3f3f;
+    border-radius: 6px;
+    padding: 4px;
+    outline: none;
     selection-background-color: #1db954;
     selection-color: #000000;
     color: #ffffff;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 26px;
+    padding: 4px 10px;
+    border-radius: 4px;
+}
+
+QComboBox#PanelSelector {
+    background-color: #1f1f1f;
+    border: 1px solid #383838;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+QComboBox#PanelSelector:hover {
+    border-color: #555555;
+    background-color: #262626;
+}
+
+QComboBox#PanelSelector:focus {
+    border-color: #1db954;
+}
+
+/* Context Menus */
+QMenu {
+    background-color: #1f1f1f;
+    border: 1px solid #3d3d3d;
+    border-radius: 8px;
+    padding: 6px;
+    color: #ffffff;
+}
+
+QMenu::item {
+    padding: 6px 18px 6px 10px;
+    border-radius: 5px;
+    color: #e5e5e5;
+}
+
+QMenu::item:selected {
+    background-color: #1db954;
+    color: #000000;
+}
+
+QMenu::item:disabled {
+    color: #6a6a6a;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #303030;
+    margin: 5px 6px;
 }
 
 /* Sliders (Spotify clean track + crisp thumb) */

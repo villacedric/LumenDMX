@@ -1,8 +1,9 @@
-"""Analyzer & Zones tab: intuitive rect/circle zone canvas, fixture assignment, projected color preview, and hoverable slider info."""
+"""Analyzer & Zones tab: rect/circle zone canvas with right-click zone menu, right-side dropdown panels, and per-slide analysis."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -11,13 +12,17 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from ..engine import EngineSnapshot
@@ -37,6 +42,37 @@ def _fmt_time(seconds: float) -> str:
     s = max(0, int(seconds))
     m, sec = divmod(s, 60)
     return f"{m:02d}:{sec:02d}"
+
+
+def clamp_popup_position(pos: QPoint, popup_size: QSize, bounds: QRect, margin: int = 4) -> QPoint:
+    """Keep a popup/context menu fully inside `bounds` (screen available geometry)."""
+    min_x = bounds.left() + margin
+    min_y = bounds.top() + margin
+    max_x = max(min_x, bounds.right() - popup_size.width() - margin)
+    max_y = max(min_y, bounds.bottom() - popup_size.height() - margin)
+    return QPoint(
+        max(min_x, min(pos.x(), max_x)),
+        max(min_y, min(pos.y(), max_y)),
+    )
+
+
+class _MenuKeyDismissFilter(QObject):
+    """Ensures Escape (and Enter for QLineEdit) dismisses a QMenu even when a QWidgetAction has focus."""
+
+    def __init__(self, menu: QMenu, close_on_enter: bool = False) -> None:
+        super().__init__(menu)
+        self._menu = menu
+        self._close_on_enter = close_on_enter
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
+            if event.key() == Qt.Key.Key_Escape:
+                self._menu.close()
+                return True
+            if self._close_on_enter and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._menu.close()
+                return True
+        return False
 
 
 class _InfoBadge(QLabel):
@@ -124,8 +160,16 @@ class _LabeledSlider(QWidget):
         self._slider.blockSignals(False)
 
 
+ANALYZER_PANEL_ITEMS: list[tuple[str, str]] = [
+    ("analysis", "Analysis Mode"),
+    ("motion", "Motion & Energy"),
+    ("color", "Lighting Feel & Color"),
+    ("zones", "Zone Layouts"),
+]
+
+
 class VideoTab(QWidget):
-    """Analyzer & Zones workspace with intuitive zone editing, fixture assignment, and hoverable slider tips."""
+    """Analyzer & Zones workspace with right-click zone menu and dropdown-switched right-side inspector."""
 
     openVideoRequested = Signal()
     videoDropped = Signal(str)
@@ -139,6 +183,7 @@ class VideoTab(QWidget):
     zonesChanged = Signal(list)  # list[Zone]
     fixtureZoneAssigned = Signal(str, object)  # (fixture_id, zone_id | None)
     slideZoneScopeToggled = Signal(bool)  # True => use global zones, False => custom slide zones
+    slideAnalysisScopeToggled = Signal(bool)  # True => use global analysis, False => custom slide analysis
 
     def __init__(
         self,
@@ -154,9 +199,10 @@ class VideoTab(QWidget):
         self._scrubbing = False
         self._selected_zone_id: str | None = self._zones[0].id if self._zones else None
         self._editing_slide_custom: bool = False
+        self._editing_analysis_custom: bool = False
         self._active_slide_title: str = ""
-        self._syncing_zone_editor: bool = False
         self._latest_zone_colors: dict[str, tuple[float, float, float]] = {}
+        self._active_zone_menu: QMenu | None = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -206,12 +252,14 @@ class VideoTab(QWidget):
         self._err_banner.setVisible(False)
         left.addWidget(self._err_banner)
 
-        # Video + Zone Overlay Canvas
+        # Video + Zone Overlay Canvas (right-click opens Selected Zone context menu)
         self.canvas = VideoZoneCanvas()
+        self.canvas.setToolTip("Drag zones to move, drag bottom-right corner to resize, right-click a zone to edit or assign fixtures.")
         self.canvas.set_zones(self._zones)
         self.canvas.set_selected_zone(self._selected_zone_id)
         self.canvas.zonesChanged.connect(self._on_canvas_zones_changed)
         self.canvas.zoneSelected.connect(self._on_zone_selected)
+        self.canvas.zoneContextMenuRequested.connect(self._show_zone_context_menu)
         self.canvas.videoDropped.connect(self.videoDropped.emit)
         self.canvas.emptyClicked.connect(self.openVideoRequested.emit)
         left.addWidget(self.canvas, stretch=1)
@@ -220,6 +268,7 @@ class VideoTab(QWidget):
         scrub_row = QHBoxLayout()
         scrub_row.setSpacing(8)
         self._time_lbl = QLabel("00:00 / 00:00")
+        self._time_lbl.setMinimumWidth(98)
         self._time_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #b3b3b3;")
         self._scrub = QSlider(Qt.Orientation.Horizontal)
         self._scrub.setRange(0, 0)
@@ -228,6 +277,8 @@ class VideoTab(QWidget):
         self._scrub.sliderMoved.connect(self._on_scrub_moved)
         self._fps_lbl = QLabel("VID -- | ANA -- | OUT -- FPS")
         self._fps_lbl.setObjectName("FpsBadge")
+        self._fps_lbl.setMinimumWidth(235)
+        self._fps_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scrub_row.addWidget(self._time_lbl)
         scrub_row.addWidget(self._scrub, stretch=1)
         scrub_row.addWidget(self._fps_lbl)
@@ -298,125 +349,88 @@ class VideoTab(QWidget):
 
         root.addLayout(left, stretch=3)
 
-        # ---- Right Column: Scrollable Selected-Zone & Analysis Inspector ----
+        # ---- Right Column: Dropdown Window Selector + Stacked Inspector Panel ----
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(8)
+
+        selector_wrap = QFrame()
+        selector_wrap.setObjectName("InspectorCard")
+        selector_wrap.setFixedWidth(332)
+        sel_top = QVBoxLayout(selector_wrap)
+        sel_top.setContentsMargins(10, 8, 10, 8)
+        sel_top.setSpacing(5)
+
+        sel_hdr = QHBoxLayout()
+        sel_hdr.setSpacing(6)
+        sel_lbl = QLabel("INSPECTOR WINDOW")
+        sel_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        self._analysis_scope_badge = QLabel("GLOBAL")
+        self._analysis_scope_badge.setStyleSheet(
+            "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
+            "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+        )
+        sel_hdr.addWidget(sel_lbl)
+        sel_hdr.addStretch(1)
+        sel_hdr.addWidget(self._analysis_scope_badge)
+        sel_top.addLayout(sel_hdr)
+
+        # Accessible dropdown menu kept outside QScrollArea so popup never clips.
+        self._panel_selector = QComboBox()
+        self._panel_selector.setObjectName("PanelSelector")
+        self._panel_selector.setAccessibleName("Right panel window selector")
+        self._panel_selector.setToolTip("Choose which analyzer inspector window to display (Alt+Down or Up/Down arrows).")
+        self._panel_selector.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._panel_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._panel_selector.setMinimumContentsLength(18)
+        for key, label in ANALYZER_PANEL_ITEMS:
+            self._panel_selector.addItem(label, key)
+        sel_top.addWidget(self._panel_selector)
+        right_col.addWidget(selector_wrap)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFixedWidth(332)
-        inspector = QWidget()
-        ins_lay = QVBoxLayout(inspector)
-        ins_lay.setContentsMargins(2, 0, 6, 6)
-        ins_lay.setSpacing(8)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        # 1. Selected Zone Inspector (click any zone on canvas to rename, change shape, see color, assign fixtures)
-        sel_grp = QGroupBox("Selected Zone")
-        sl_lay = QVBoxLayout(sel_grp)
-        sl_lay.setSpacing(8)
+        self._panel_stack = QStackedWidget()
+        self._panel_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
-        # Projected color preview banner
-        color_row = QHBoxLayout()
-        color_row.setSpacing(10)
-        self._proj_swatch = QFrame()
-        self._proj_swatch.setFixedSize(46, 46)
-        self._proj_swatch.setStyleSheet("background-color: #1db954; border: 1px solid #3f3f3f; border-radius: 8px;")
-        col_meta = QVBoxLayout()
-        col_meta.setSpacing(2)
-        self._proj_title = QLabel("Projected Zone Color")
-        self._proj_title.setStyleSheet("color: #b3b3b3; font-size: 10px; font-weight: 600; background: transparent;")
-        self._proj_hex = QLabel("#000000")
-        self._proj_hex.setStyleSheet(
-            "color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; background: transparent;"
-        )
-        self._proj_rgb = QLabel("RGB(0, 0, 0)")
-        self._proj_rgb.setStyleSheet(
-            "color: #b3b3b3; font-family: 'JetBrains Mono', monospace; font-size: 10px; background: transparent;"
-        )
-        col_meta.addWidget(self._proj_title)
-        col_meta.addWidget(self._proj_hex)
-        col_meta.addWidget(self._proj_rgb)
-        color_row.addWidget(self._proj_swatch)
-        color_row.addLayout(col_meta, stretch=1)
-        sl_lay.addLayout(color_row)
+        # Page 0: Analysis Mode & Per-Slide Analysis Scope
+        page_analysis = QWidget()
+        pa_lay = QVBoxLayout(page_analysis)
+        pa_lay.setContentsMargins(0, 0, 2, 0)
+        pa_lay.setSpacing(8)
 
-        # Zone name input
-        name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("Name:"))
-        self._zone_name_edit = QLineEdit()
-        self._zone_name_edit.setPlaceholderText("Zone name...")
-        self._zone_name_edit.textChanged.connect(self._on_zone_name_edited)
-        name_row.addWidget(self._zone_name_edit, stretch=1)
-        sl_lay.addLayout(name_row)
+        an_scope_grp = QGroupBox("Analysis Scope")
+        as_lay = QVBoxLayout(an_scope_grp)
+        as_lay.setSpacing(6)
+        self._an_scope_lbl = QLabel("Editing: Global Analysis (shared across slides & videos)")
+        self._an_scope_lbl.setWordWrap(True)
+        self._an_scope_lbl.setStyleSheet("color: #d4d4d4; font-size: 11px; background: transparent;")
+        as_lay.addWidget(self._an_scope_lbl)
 
-        # Shape selector (Rectangle vs Circle)
-        shape_row = QHBoxLayout()
-        shape_lbl = QLabel("Shape:")
-        shape_lbl.setToolTip("Rectangle samples a soft box; Circle samples a soft spotlight ellipse.")
-        shape_row.addWidget(shape_lbl)
-        self._btn_shape_rect = QPushButton("Rectangle")
-        self._btn_shape_rect.setObjectName("PillBtn")
-        self._btn_shape_rect.setCheckable(True)
-        self._btn_shape_rect.clicked.connect(lambda: self._on_zone_shape_clicked("rect"))
-        self._btn_shape_circle = QPushButton("Circle")
-        self._btn_shape_circle.setObjectName("PillBtn")
-        self._btn_shape_circle.setCheckable(True)
-        self._btn_shape_circle.clicked.connect(lambda: self._on_zone_shape_clicked("circle"))
-        shape_row.addWidget(self._btn_shape_rect, stretch=1)
-        shape_row.addWidget(self._btn_shape_circle, stretch=1)
-        sl_lay.addLayout(shape_row)
+        as_pills = QHBoxLayout()
+        as_pills.setSpacing(6)
+        self._btn_an_global = QPushButton("Global Analysis")
+        self._btn_an_global.setObjectName("PillBtn")
+        self._btn_an_global.setCheckable(True)
+        self._btn_an_global.setChecked(True)
+        self._btn_an_global.clicked.connect(lambda: self.slideAnalysisScopeToggled.emit(True))
 
-        # Softness / Feather slider with hoverable info
-        self._sl_feather = _LabeledSlider(
-            "Edge Softness",
-            0.0,
-            1.0,
-            0.05,
-            0.40,
-            "{:.0%}",
-            "Controls how smoothly the zone's edge fades out. Higher values prevent abrupt DMX jumps when colors cross a border.",
-        )
-        self._sl_feather.valueChanged.connect(self._on_feather_changed)
-        sl_lay.addWidget(self._sl_feather)
+        self._btn_an_custom = QPushButton("Custom for Slide")
+        self._btn_an_custom.setObjectName("PillBtn")
+        self._btn_an_custom.setCheckable(True)
+        self._btn_an_custom.clicked.connect(lambda: self.slideAnalysisScopeToggled.emit(False))
 
-        # Assign fixtures directly from the selected zone!
-        fx_hdr = QHBoxLayout()
-        fx_lbl = QLabel("Assigned Fixtures")
-        fx_lbl.setStyleSheet("color: #e5e5e5; font-size: 11px; font-weight: 700; background: transparent;")
-        fx_hdr.addWidget(fx_lbl)
-        fx_hdr.addWidget(_InfoBadge("Check fixtures below to link them to the selected zone directly from the canvas."))
-        fx_hdr.addStretch(1)
-        sl_lay.addLayout(fx_hdr)
+        as_pills.addWidget(self._btn_an_global, stretch=1)
+        as_pills.addWidget(self._btn_an_custom, stretch=1)
+        as_lay.addLayout(as_pills)
+        pa_lay.addWidget(an_scope_grp)
 
-        self._zone_fx_container = QWidget()
-        self._zone_fx_layout = QVBoxLayout(self._zone_fx_container)
-        self._zone_fx_layout.setContentsMargins(0, 0, 0, 0)
-        self._zone_fx_layout.setSpacing(4)
-        self._zone_fx_checks: dict[str, QCheckBox] = {}
-        sl_lay.addWidget(self._zone_fx_container)
-
-        # Zone presets & add/delete
-        preset_row = QHBoxLayout()
-        self._cmb_zone_preset = QComboBox()
-        self._cmb_zone_preset.addItems(ZONE_PRESET_NAMES)
-        btn_apply_preset = QPushButton("Apply Layout")
-        btn_apply_preset.clicked.connect(self._apply_zone_preset)
-        preset_row.addWidget(self._cmb_zone_preset, stretch=1)
-        preset_row.addWidget(btn_apply_preset)
-        sl_lay.addLayout(preset_row)
-
-        btn_row = QHBoxLayout()
-        btn_add_z = QPushButton("+ Add Zone")
-        btn_add_z.clicked.connect(self._add_zone)
-        btn_del_z = QPushButton("Delete Zone")
-        btn_del_z.clicked.connect(self._remove_selected_zone)
-        btn_row.addWidget(btn_add_z)
-        btn_row.addWidget(btn_del_z)
-        sl_lay.addLayout(btn_row)
-
-        ins_lay.addWidget(sel_grp)
-
-        # 2. Analysis Mode Group
         mode_grp = QGroupBox("Analysis Mode")
         ml = QVBoxLayout(mode_grp)
-        ml.setSpacing(6)
+        ml.setSpacing(8)
         self._cmb_mode = QComboBox()
         for key, label in ANALYSIS_MODES:
             self._cmb_mode.addItem(label, key)
@@ -440,12 +454,27 @@ class VideoTab(QWidget):
         self._spin_dom.valueChanged.connect(self._emit_look)
         dom_row.addWidget(self._spin_dom)
         ml.addLayout(dom_row)
-        ins_lay.addWidget(mode_grp)
+        pa_lay.addWidget(mode_grp)
 
-        # 3. Motion / Energy Group (with hoverable info on every slider)
+        hint_an = QLabel(
+            "Tip: Right-click any zone on the canvas to rename it, switch Rectangle/Circle, "
+            "adjust Edge Softness, view its projected color, assign fixtures, or delete it."
+        )
+        hint_an.setWordWrap(True)
+        hint_an.setStyleSheet("color: #8a8a8a; font-size: 11px; padding: 2px 4px; background: transparent;")
+        pa_lay.addWidget(hint_an)
+        pa_lay.addStretch(1)
+        self._panel_stack.addWidget(page_analysis)
+
+        # Page 1: Motion / Energy
+        page_motion = QWidget()
+        pm_lay = QVBoxLayout(page_motion)
+        pm_lay.setContentsMargins(0, 0, 2, 0)
+        pm_lay.setSpacing(8)
+
         eng_grp = QGroupBox("Motion && Energy")
         el = QVBoxLayout(eng_grp)
-        el.setSpacing(5)
+        el.setSpacing(6)
         self._chk_motion = QCheckBox("Modulate dimmer with frame energy")
         self._chk_motion.setChecked(self._look.motion_enabled)
         self._chk_motion.setToolTip("When enabled, fixture brightness breathes dynamically with brightness and motion.")
@@ -494,9 +523,16 @@ class VideoTab(QWidget):
         self._meter_motion.setStyleSheet("QProgressBar::chunk { background-color: #f59e0b; }")
         meters.addWidget(self._meter_motion, stretch=1)
         el.addLayout(meters)
-        ins_lay.addWidget(eng_grp)
+        pm_lay.addWidget(eng_grp)
+        pm_lay.addStretch(1)
+        self._panel_stack.addWidget(page_motion)
 
-        # 4. Lighting Feel & Color Group (with hoverable info on every slider)
+        # Page 2: Lighting Feel & Color
+        page_color = QWidget()
+        pc_lay = QVBoxLayout(page_color)
+        pc_lay.setContentsMargins(0, 0, 2, 0)
+        pc_lay.setSpacing(8)
+
         feel_grp = QGroupBox("Lighting Feel && Color")
         fl = QVBoxLayout(feel_grp)
         fl.setSpacing(5)
@@ -584,17 +620,81 @@ class VideoTab(QWidget):
         ):
             s.valueChanged.connect(self._emit_look)
             fl.addWidget(s)
-        ins_lay.addWidget(feel_grp)
-        ins_lay.addStretch(1)
+        pc_lay.addWidget(feel_grp)
+        pc_lay.addStretch(1)
+        self._panel_stack.addWidget(page_color)
 
-        scroll.setWidget(inspector)
-        root.addWidget(scroll)
+        # Page 3: Zone Layouts (quick presets & add zone; per-zone editing moved to right-click menu)
+        page_zones = QWidget()
+        pz_lay = QVBoxLayout(page_zones)
+        pz_lay.setContentsMargins(0, 0, 2, 0)
+        pz_lay.setSpacing(8)
+
+        layout_grp = QGroupBox("Zone Layouts")
+        ll = QVBoxLayout(layout_grp)
+        ll.setSpacing(8)
+
+        preset_row = QHBoxLayout()
+        self._cmb_zone_preset = QComboBox()
+        self._cmb_zone_preset.addItems(ZONE_PRESET_NAMES)
+        btn_apply_preset = QPushButton("Apply Layout")
+        btn_apply_preset.clicked.connect(lambda: self._apply_zone_preset())
+        preset_row.addWidget(self._cmb_zone_preset, stretch=1)
+        preset_row.addWidget(btn_apply_preset)
+        ll.addLayout(preset_row)
+
+        btn_add_z = QPushButton("+ Add Zone")
+        btn_add_z.setObjectName("PrimaryBtn")
+        btn_add_z.clicked.connect(self._add_zone)
+        ll.addWidget(btn_add_z)
+
+        zone_tip = QLabel(
+            "Right-click any zone on the canvas to open its menu:\n"
+            "• Projected live color & RGB/hex readout\n"
+            "• Rename zone\n"
+            "• Switch Rectangle / Circle shape\n"
+            "• Adjust Edge Softness\n"
+            "• Assign patched fixtures\n"
+            "• Delete zone"
+        )
+        zone_tip.setWordWrap(True)
+        zone_tip.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        ll.addWidget(zone_tip)
+        pz_lay.addWidget(layout_grp)
+        pz_lay.addStretch(1)
+        self._panel_stack.addWidget(page_zones)
+
+        self._panel_selector.currentIndexChanged.connect(self._on_panel_selected)
+        self._panel_selector.setCurrentIndex(0)
+
+        scroll.setWidget(self._panel_stack)
+        right_col.addWidget(scroll, stretch=1)
+        root.addLayout(right_col)
 
         self.apply_config(self._zones, self._look)
         self.set_fixtures(self._fixtures)
 
     # ------------------------------------------------------------------
-    # Selected Zone Inspector Logic
+    # Right-Side Window Dropdown
+    # ------------------------------------------------------------------
+
+    def _on_panel_selected(self, index: int) -> None:
+        if 0 <= index < self._panel_stack.count():
+            self._panel_stack.setCurrentIndex(index)
+
+    def select_panel(self, key_or_index: str | int) -> None:
+        """Select a right-side inspector window by index or key ('analysis', 'motion', 'color', 'zones')."""
+        if isinstance(key_or_index, int):
+            idx = max(0, min(self._panel_stack.count() - 1, key_or_index))
+        else:
+            idx = self._panel_selector.findData(key_or_index)
+            if idx < 0:
+                idx = 0
+        self._panel_selector.setCurrentIndex(idx)
+        self._panel_stack.setCurrentIndex(idx)
+
+    # ------------------------------------------------------------------
+    # Right-Click Context Menu on Zones
     # ------------------------------------------------------------------
 
     def _selected_zone(self) -> Zone | None:
@@ -605,119 +705,225 @@ class VideoTab(QWidget):
                 return z
         return self._zones[0]
 
-    def _refresh_zone_inspector(self) -> None:
-        z = self._selected_zone()
-        self._syncing_zone_editor = True
-        try:
-            if z is None:
-                self._zone_name_edit.setText("")
-                self._zone_name_edit.setEnabled(False)
-                self._btn_shape_rect.setEnabled(False)
-                self._btn_shape_circle.setEnabled(False)
-            else:
-                self._selected_zone_id = z.id
-                self._zone_name_edit.setEnabled(True)
-                if self._zone_name_edit.text() != z.name:
-                    self._zone_name_edit.setText(z.name)
-                self._btn_shape_rect.setEnabled(True)
-                self._btn_shape_circle.setEnabled(True)
-                self._btn_shape_rect.setChecked(z.shape != "circle")
-                self._btn_shape_circle.setChecked(z.shape == "circle")
-                self._sl_feather.set_value(z.feather)
-
-            # Sync fixture checkboxes to selected zone
-            for fx in self._fixtures:
-                chk = self._zone_fx_checks.get(fx.id)
-                if chk is not None:
-                    chk.blockSignals(True)
-                    chk.setChecked(z is not None and fx.zone_id == z.id)
-                    chk.blockSignals(False)
-        finally:
-            self._syncing_zone_editor = False
-
-        self._refresh_projected_color_preview()
-
-    def _refresh_projected_color_preview(self) -> None:
-        z = self._selected_zone()
-        if z is None:
-            return
-        col_f = self._latest_zone_colors.get(z.id, (0.0, 0.0, 0.0))
-        r = int(round(max(0.0, min(1.0, col_f[0])) * 255))
-        g = int(round(max(0.0, min(1.0, col_f[1])) * 255))
-        b = int(round(max(0.0, min(1.0, col_f[2])) * 255))
-        hex_s = f"#{r:02X}{g:02X}{b:02X}"
-        self._proj_swatch.setStyleSheet(
-            f"background-color: {hex_s}; border: 1px solid #4a4a4a; border-radius: 8px;"
-        )
-        self._proj_title.setText(f"Projected Color · {z.name}")
-        self._proj_hex.setText(hex_s)
-        self._proj_rgb.setText(f"RGB({r}, {g}, {b})")
-
-    def _rebuild_fixture_checkboxes(self) -> None:
-        while self._zone_fx_layout.count():
-            item = self._zone_fx_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        self._zone_fx_checks.clear()
-
-        if not self._fixtures:
-            empty = QLabel("No fixtures patched yet.")
-            empty.setStyleSheet("color: #727272; font-size: 11px; background: transparent;")
-            self._zone_fx_layout.addWidget(empty)
-            return
-
-        zone_names = {z.id: z.name for z in self._zones}
-        for fx in self._fixtures:
-            current_tag = ""
-            if fx.zone_id and fx.zone_id != self._selected_zone_id:
-                zname = zone_names.get(fx.zone_id, "Other")
-                current_tag = f"  [{zname}]"
-            chk = QCheckBox(f"{fx.name} (U{fx.universe}:{fx.address:03d}){current_tag}")
-            chk.setChecked(self._selected_zone_id is not None and fx.zone_id == self._selected_zone_id)
-            chk.toggled.connect(lambda checked, fid=fx.id: self._on_fixture_toggled(fid, checked))
-            self._zone_fx_checks[fx.id] = chk
-            self._zone_fx_layout.addWidget(chk)
-
-        # Also update canvas zone->fixture badges
+    def _sync_canvas_fixture_badges(self) -> None:
         zf_map: dict[str, list[str]] = {}
         for fx in self._fixtures:
             if fx.zone_id:
                 zf_map.setdefault(fx.zone_id, []).append(fx.name)
         self.canvas.set_zone_fixtures(zf_map)
 
-    def _on_fixture_toggled(self, fixture_id: str, checked: bool) -> None:
-        if self._syncing_zone_editor:
-            return
-        target_zone = self._selected_zone_id if checked else None
+    def _build_zone_context_menu(self, zone_id: str) -> QMenu:
+        """Construct the context menu for the selected zone (or empty canvas)."""
+        menu = QMenu(self)
+        menu.setAccessibleName("Selected zone context menu")
+
+        zone: Zone | None = None
+        if zone_id:
+            self._selected_zone_id = zone_id
+            for z in self._zones:
+                if z.id == zone_id:
+                    zone = z
+                    break
+
+        if zone is not None:
+            # 1. Projected Color preview header
+            col_f = self._latest_zone_colors.get(zone.id, (0.0, 0.0, 0.0))
+            r = int(round(max(0.0, min(1.0, col_f[0])) * 255))
+            g = int(round(max(0.0, min(1.0, col_f[1])) * 255))
+            b = int(round(max(0.0, min(1.0, col_f[2])) * 255))
+            hex_s = f"#{r:02X}{g:02X}{b:02X}"
+
+            hdr_widget = QWidget(menu)
+            hdr_widget.setStyleSheet("background: transparent;")
+            hdr_lay = QHBoxLayout(hdr_widget)
+            hdr_lay.setContentsMargins(8, 6, 8, 6)
+            hdr_lay.setSpacing(10)
+
+            swatch = QFrame()
+            swatch.setFixedSize(36, 36)
+            swatch.setStyleSheet(
+                f"background-color: {hex_s}; border: 1px solid #4a4a4a; border-radius: 6px;"
+            )
+            meta_lay = QVBoxLayout()
+            meta_lay.setSpacing(1)
+            lbl_title = QLabel(f"Zone · {zone.name}")
+            lbl_title.setStyleSheet("color: #e5e5e5; font-size: 11px; font-weight: 700; background: transparent;")
+            lbl_hex = QLabel(f"{hex_s}  RGB({r}, {g}, {b})")
+            lbl_hex.setStyleSheet(
+                "color: #b3b3b3; font-family: 'JetBrains Mono', monospace; font-size: 10px; background: transparent;"
+            )
+            meta_lay.addWidget(lbl_title)
+            meta_lay.addWidget(lbl_hex)
+            hdr_lay.addWidget(swatch)
+            hdr_lay.addLayout(meta_lay, stretch=1)
+
+            wa_hdr = QWidgetAction(menu)
+            wa_hdr.setDefaultWidget(hdr_widget)
+            menu.addAction(wa_hdr)
+
+            # 2. Inline rename field
+            name_widget = QWidget(menu)
+            name_widget.setStyleSheet("background: transparent;")
+            nw_lay = QHBoxLayout(name_widget)
+            nw_lay.setContentsMargins(8, 4, 8, 4)
+            nw_lay.setSpacing(6)
+            name_lbl = QLabel("Name:")
+            name_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+            name_edit = QLineEdit(zone.name)
+            name_edit.setMinimumWidth(160)
+            name_edit.setPlaceholderText("Zone name...")
+            key_filter = _MenuKeyDismissFilter(menu, close_on_enter=True)
+            name_edit.installEventFilter(key_filter)
+
+            def _on_name(text: str, zid: str = zone.id, title_lbl: QLabel = lbl_title) -> None:
+                for z in self._zones:
+                    if z.id == zid:
+                        z.name = text.strip() or "Zone"
+                        title_lbl.setText(f"Zone · {z.name}")
+                        break
+                self.canvas.set_zones(self._zones)
+                self.zonesChanged.emit(list(self._zones))
+
+            name_edit.textChanged.connect(_on_name)
+            nw_lay.addWidget(name_lbl)
+            nw_lay.addWidget(name_edit, stretch=1)
+            wa_name = QWidgetAction(menu)
+            wa_name.setDefaultWidget(name_widget)
+            menu.addAction(wa_name)
+
+            # 3. Edge Softness slider
+            feather_widget = QWidget(menu)
+            feather_widget.setStyleSheet("background: transparent;")
+            fw_lay = QVBoxLayout(feather_widget)
+            fw_lay.setContentsMargins(8, 4, 8, 6)
+            fw_lay.setSpacing(3)
+            ft_top = QHBoxLayout()
+            ft_lbl = QLabel("Edge Softness")
+            ft_lbl.setStyleSheet("color: #e5e5e5; font-size: 11px; background: transparent;")
+            ft_val = QLabel(f"{int(round(zone.feather * 100))}%")
+            ft_val.setStyleSheet(
+                "color: #1ed760; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; background: transparent;"
+            )
+            ft_top.addWidget(ft_lbl)
+            ft_top.addStretch(1)
+            ft_top.addWidget(ft_val)
+            ft_slider = QSlider(Qt.Orientation.Horizontal)
+            ft_slider.setRange(0, 20)
+            ft_slider.setValue(int(round(zone.feather * 20)))
+            ft_slider.setMinimumWidth(200)
+            ft_slider.installEventFilter(_MenuKeyDismissFilter(menu))
+
+            def _on_feather(raw: int, zid: str = zone.id, val_lbl: QLabel = ft_val) -> None:
+                val = raw * 0.05
+                val_lbl.setText(f"{int(round(val * 100))}%")
+                self._apply_zone_feather(zid, val)
+
+            ft_slider.valueChanged.connect(_on_feather)
+            fw_lay.addLayout(ft_top)
+            fw_lay.addWidget(ft_slider)
+            wa_feather = QWidgetAction(menu)
+            wa_feather.setDefaultWidget(feather_widget)
+            menu.addAction(wa_feather)
+
+            menu.addSeparator()
+
+            # 4. Shape toggle actions
+            shape_group = QActionGroup(menu)
+            shape_group.setExclusive(True)
+            act_rect = QAction("Shape: Rectangle", menu)
+            act_rect.setCheckable(True)
+            act_rect.setChecked(zone.shape != "circle")
+            act_rect.triggered.connect(lambda _, zid=zone.id: self._set_zone_shape(zid, "rect"))
+            act_circle = QAction("Shape: Circle", menu)
+            act_circle.setCheckable(True)
+            act_circle.setChecked(zone.shape == "circle")
+            act_circle.triggered.connect(lambda _, zid=zone.id: self._set_zone_shape(zid, "circle"))
+            shape_group.addAction(act_rect)
+            shape_group.addAction(act_circle)
+            menu.addAction(act_rect)
+            menu.addAction(act_circle)
+
+            # 5. Assigned Fixtures submenu
+            fx_menu = menu.addMenu("Assigned Fixtures")
+            if not self._fixtures:
+                empty_act = QAction("No fixtures patched", fx_menu)
+                empty_act.setEnabled(False)
+                fx_menu.addAction(empty_act)
+            else:
+                zone_names = {z.id: z.name for z in self._zones}
+                for fx in self._fixtures:
+                    tag = ""
+                    if fx.zone_id and fx.zone_id != zone.id:
+                        tag = f"  [{zone_names.get(fx.zone_id, 'Other')}]"
+                    act_fx = QAction(f"{fx.name} (U{fx.universe}:{fx.address:03d}){tag}", fx_menu)
+                    act_fx.setCheckable(True)
+                    act_fx.setChecked(fx.zone_id == zone.id)
+                    act_fx.toggled.connect(
+                        lambda checked, fid=fx.id, zid=zone.id: self._on_fixture_toggled(fid, zid, checked)
+                    )
+                    fx_menu.addAction(act_fx)
+
+            menu.addSeparator()
+
+        # Always available: Add Zone, Layout presets submenu, Delete Zone
+        act_add = QAction("+ Add Zone", menu)
+        act_add.triggered.connect(self._add_zone)
+        menu.addAction(act_add)
+
+        if zone is not None:
+            act_del = QAction("Delete Zone", menu)
+            act_del.setEnabled(len(self._zones) > 1)
+            act_del.triggered.connect(lambda _, zid=zone.id: self._remove_zone(zid))
+            menu.addAction(act_del)
+
+        preset_menu = menu.addMenu("Apply Zone Layout")
+        for pname in ZONE_PRESET_NAMES:
+            act_p = QAction(pname, preset_menu)
+            act_p.triggered.connect(lambda _, n=pname: self._apply_zone_preset(n))
+            preset_menu.addAction(act_p)
+
+        return menu
+
+    def _show_zone_context_menu(self, zone_id: str, global_pos: object) -> None:
+        if self._active_zone_menu is not None:
+            self._active_zone_menu.close()
+
+        pos = global_pos if isinstance(global_pos, QPoint) else QPoint(0, 0)
+        menu = self._build_zone_context_menu(zone_id)
+        menu.adjustSize()
+        size = menu.sizeHint()
+        screen = QGuiApplication.screenAt(pos) or self.screen()
+        if screen is not None:
+            pos = clamp_popup_position(pos, size, screen.availableGeometry(), margin=6)
+        self._active_zone_menu = menu
+        menu.aboutToHide.connect(lambda: setattr(self, "_active_zone_menu", None))
+        menu.popup(pos)
+
+    def _on_fixture_toggled(self, fixture_id: str, zone_id: str, checked: bool) -> None:
+        target_zone = zone_id if checked else None
         for fx in self._fixtures:
             if fx.id == fixture_id:
                 fx.zone_id = target_zone
                 break
-        self._rebuild_fixture_checkboxes()
+        self._sync_canvas_fixture_badges()
         self.fixtureZoneAssigned.emit(fixture_id, target_zone)
 
-    def _on_zone_name_edited(self, text: str) -> None:
-        if self._syncing_zone_editor:
-            return
-        z = self._selected_zone()
-        if z is None:
-            return
-        z.name = text.strip() or "Zone"
+    def _set_zone_shape(self, zone_id: str, shape: str) -> None:
+        for z in self._zones:
+            if z.id == zone_id:
+                z.shape = "circle" if shape == "circle" else "rect"
+                break
         self.canvas.set_zones(self._zones)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_projected_color_preview()
         self.zonesChanged.emit(list(self._zones))
 
-    def _on_zone_shape_clicked(self, shape: str) -> None:
-        z = self._selected_zone()
-        if z is None:
-            return
-        z.shape = "circle" if shape == "circle" else "rect"
-        self._syncing_zone_editor = True
-        self._btn_shape_rect.setChecked(z.shape != "circle")
-        self._btn_shape_circle.setChecked(z.shape == "circle")
-        self._syncing_zone_editor = False
+    def _apply_zone_feather(self, zone_id: str, value: float) -> None:
+        updated: list[Zone] = []
+        for z in self._zones:
+            if z.id == zone_id:
+                updated.append(Zone(z.id, z.name, z.x, z.y, z.w, z.h, feather=value, shape=z.shape).clamped())
+            else:
+                updated.append(z)
+        self._zones = updated
         self.canvas.set_zones(self._zones)
         self.zonesChanged.emit(list(self._zones))
 
@@ -738,30 +944,18 @@ class VideoTab(QWidget):
 
     def _on_zone_selected(self, zone_id: str) -> None:
         self._selected_zone_id = zone_id
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
 
-    def _on_feather_changed(self, value: float) -> None:
-        if self._syncing_zone_editor or not self._zones:
-            return
-        updated: list[Zone] = []
-        for z in self._zones:
-            if self._selected_zone_id is None or z.id == self._selected_zone_id:
-                updated.append(Zone(z.id, z.name, z.x, z.y, z.w, z.h, feather=value, shape=z.shape).clamped())
-            else:
-                updated.append(z)
-        self._zones = updated
-        self.canvas.set_zones(self._zones)
-        self.zonesChanged.emit(list(self._zones))
-
-    def _apply_zone_preset(self) -> None:
-        name = self._cmb_zone_preset.currentText()
+    def _apply_zone_preset(self, preset_name: str | None = None) -> None:
+        name = preset_name if preset_name else self._cmb_zone_preset.currentText()
+        if preset_name:
+            idx = self._cmb_zone_preset.findText(preset_name)
+            if idx >= 0:
+                self._cmb_zone_preset.setCurrentIndex(idx)
         self._zones = build_zone_preset(name)
         self._selected_zone_id = self._zones[0].id if self._zones else None
         self.canvas.set_zones(self._zones)
         self.canvas.set_selected_zone(self._selected_zone_id)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
+        self._sync_canvas_fixture_badges()
         self.zonesChanged.emit(list(self._zones))
 
     def _add_zone(self) -> None:
@@ -774,29 +968,28 @@ class VideoTab(QWidget):
             y=min(0.65, 0.25 + offset),
             w=0.26,
             h=0.42,
-            feather=self._sl_feather.value(),
-            shape="circle" if self._btn_shape_circle.isChecked() else "rect",
+            feather=0.35,
+            shape="rect",
         ).clamped()
         self._zones.append(z)
         self._selected_zone_id = z.id
         self.canvas.set_zones(self._zones)
         self.canvas.set_selected_zone(z.id)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
+        self._sync_canvas_fixture_badges()
         self.zonesChanged.emit(list(self._zones))
 
-    def _remove_selected_zone(self) -> None:
+    def _remove_zone(self, zone_id: str | None = None) -> None:
         if len(self._zones) <= 1:
             return
-        if self._selected_zone_id:
-            self._zones = [z for z in self._zones if z.id != self._selected_zone_id]
+        target = zone_id or self._selected_zone_id
+        if target:
+            self._zones = [z for z in self._zones if z.id != target]
         else:
             self._zones.pop()
         self._selected_zone_id = self._zones[0].id if self._zones else None
         self.canvas.set_zones(self._zones)
         self.canvas.set_selected_zone(self._selected_zone_id)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
+        self._sync_canvas_fixture_badges()
         self.zonesChanged.emit(list(self._zones))
 
     def _emit_look(self) -> None:
@@ -818,58 +1011,7 @@ class VideoTab(QWidget):
         )
         self.lookChanged.emit(self._look)
 
-    def current_look(self) -> LookSettings:
-        return self._look
-
-    def current_zones(self) -> list[Zone]:
-        return list(self._zones)
-
-    def set_fixtures(self, fixtures: list[Fixture]) -> None:
-        self._fixtures = list(fixtures)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
-
-    def set_zone_scope(self, zones: list[Zone], using_global: bool, slide_title: str = "", in_slides_mode: bool = True) -> None:
-        """Display and edit either Global Zones or the active slide's custom zones."""
-        self._editing_slide_custom = not using_global
-        self._active_slide_title = slide_title
-        self._zones = [z.clamped() for z in zones]
-        if self._selected_zone_id not in {z.id for z in self._zones}:
-            self._selected_zone_id = self._zones[0].id if self._zones else None
-
-        self.canvas.set_zones(self._zones)
-        self.canvas.set_selected_zone(self._selected_zone_id)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
-
-        self._btn_scope_global.setVisible(in_slides_mode)
-        self._btn_scope_custom.setVisible(in_slides_mode)
-        self._btn_scope_global.setChecked(using_global)
-        self._btn_scope_custom.setChecked(not using_global)
-
-        if not in_slides_mode or using_global:
-            self._scope_dot.setStyleSheet("color: #1db954; font-size: 11px; background: transparent;")
-            self._scope_lbl.setText("Editing: Global Zones (shared across slides & videos)")
-        else:
-            title = slide_title or "Active Slide"
-            self._scope_dot.setStyleSheet("color: #f59e0b; font-size: 11px; background: transparent;")
-            self._scope_lbl.setText(f"Editing: Custom Zones for '{title}'")
-
-    def apply_config(
-        self,
-        zones: list[Zone],
-        look: LookSettings,
-        loop: bool = True,
-        speed: float = 1.0,
-        muted: bool = False,
-    ) -> None:
-        self._zones = [z.clamped() for z in zones]
-        self._selected_zone_id = self._zones[0].id if self._zones else None
-        self.canvas.set_zones(self._zones)
-        self.canvas.set_selected_zone(self._selected_zone_id)
-        self._rebuild_fixture_checkboxes()
-        self._refresh_zone_inspector()
-
+    def _apply_look_controls(self, look: LookSettings) -> None:
         idx = self._cmb_mode.findData(look.global_mode)
         self._cmb_mode.blockSignals(True)
         self._cmb_mode.setCurrentIndex(max(0, idx))
@@ -896,6 +1038,88 @@ class VideoTab(QWidget):
         self._sl_amber.set_value(look.amber_extract_amount)
         self._look = LookSettings(**look.__dict__)
 
+    def current_look(self) -> LookSettings:
+        return LookSettings(**self._look.__dict__)
+
+    def current_zones(self) -> list[Zone]:
+        return [z.clamped() for z in self._zones]
+
+    def set_fixtures(self, fixtures: list[Fixture]) -> None:
+        self._fixtures = list(fixtures)
+        self._sync_canvas_fixture_badges()
+
+    def set_zone_scope(self, zones: list[Zone], using_global: bool, slide_title: str = "", in_slides_mode: bool = True) -> None:
+        """Display and edit either Global Zones or the active slide's custom zones."""
+        self._editing_slide_custom = not using_global
+        self._active_slide_title = slide_title
+        self._zones = [z.clamped() for z in zones]
+        if self._selected_zone_id not in {z.id for z in self._zones}:
+            self._selected_zone_id = self._zones[0].id if self._zones else None
+
+        self.canvas.set_zones(self._zones)
+        self.canvas.set_selected_zone(self._selected_zone_id)
+        self._sync_canvas_fixture_badges()
+
+        self._btn_scope_global.setVisible(in_slides_mode)
+        self._btn_scope_custom.setVisible(in_slides_mode)
+        self._btn_scope_global.setChecked(using_global)
+        self._btn_scope_custom.setChecked(not using_global)
+
+        if not in_slides_mode or using_global:
+            self._scope_dot.setStyleSheet("color: #1db954; font-size: 11px; background: transparent;")
+            self._scope_lbl.setText("Editing: Global Zones (shared across slides & videos)")
+        else:
+            title = slide_title or "Active Slide"
+            self._scope_dot.setStyleSheet("color: #f59e0b; font-size: 11px; background: transparent;")
+            self._scope_lbl.setText(f"Editing: Custom Zones for '{title}'")
+
+    def set_analysis_scope(
+        self,
+        look: LookSettings,
+        using_global: bool,
+        slide_title: str = "",
+        in_slides_mode: bool = True,
+    ) -> None:
+        """Display and edit either Global Analysis or the active slide's custom analysis settings."""
+        self._editing_analysis_custom = not using_global
+        self._apply_look_controls(look)
+
+        self._btn_an_global.setVisible(in_slides_mode)
+        self._btn_an_custom.setVisible(in_slides_mode)
+        self._btn_an_global.setChecked(using_global)
+        self._btn_an_custom.setChecked(not using_global)
+
+        if not in_slides_mode or using_global:
+            self._an_scope_lbl.setText("Editing: Global Analysis (shared across slides & videos)")
+            self._analysis_scope_badge.setText("GLOBAL")
+            self._analysis_scope_badge.setStyleSheet(
+                "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
+                "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+            )
+        else:
+            title = slide_title or "Active Slide"
+            self._an_scope_lbl.setText(f"Editing: Custom Analysis for '{title}'")
+            self._analysis_scope_badge.setText("SLIDE")
+            self._analysis_scope_badge.setStyleSheet(
+                "background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid #f59e0b; "
+                "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+            )
+
+    def apply_config(
+        self,
+        zones: list[Zone],
+        look: LookSettings,
+        loop: bool = True,
+        speed: float = 1.0,
+        muted: bool = False,
+    ) -> None:
+        self._zones = [z.clamped() for z in zones]
+        self._selected_zone_id = self._zones[0].id if self._zones else None
+        self.canvas.set_zones(self._zones)
+        self.canvas.set_selected_zone(self._selected_zone_id)
+        self._sync_canvas_fixture_badges()
+        self._apply_look_controls(look)
+
         self._chk_loop.blockSignals(True)
         self._chk_loop.setChecked(loop)
         self._chk_loop.blockSignals(False)
@@ -919,7 +1143,6 @@ class VideoTab(QWidget):
             self.palette_bar.set_palette(snap.analysis.dominant_colors, snap.analysis.dominant_weights)
             self._meter_luma.setValue(int(snap.analysis.brightness * 100))
             self._meter_motion.setValue(int(snap.analysis.motion * 100))
-            self._refresh_projected_color_preview()
         else:
             self._latest_zone_colors = {}
             self.palette_bar.set_palette([], [])
@@ -930,9 +1153,11 @@ class VideoTab(QWidget):
         self._btn_play.setText("Pause" if snap.playing else "Play")
 
         if snap.video_error:
-            self._err_label.setText(snap.video_error)
-            self._err_banner.setVisible(True)
-        else:
+            if self._err_label.text() != snap.video_error:
+                self._err_label.setText(snap.video_error)
+            if not self._err_banner.isVisible():
+                self._err_banner.setVisible(True)
+        elif self._err_banner.isVisible():
             self._err_banner.setVisible(False)
 
         if snap.source_mode == "slides":
