@@ -232,20 +232,6 @@ def test_dropdown_panels_and_zone_context_menu(qapp: QApplication) -> None:
     group_titles = [g.title() for g in vtab.findChildren(QGroupBox)]
     assert "Selected Zone" not in group_titles
 
-    # Right-side dropdown selectors are outside QScrollArea (no popup clipping)
-    for combo, stack in (
-        (vtab._panel_selector, vtab._panel_stack),
-    ):
-        assert combo.accessibleName()
-        parent = combo.parentWidget()
-        while parent is not None:
-            assert not isinstance(parent, QScrollArea)
-            parent = parent.parentWidget()
-        assert combo.count() == stack.count()
-        for i in range(combo.count()):
-            combo.setCurrentIndex(i)
-            assert stack.currentIndex() == i
-    
     # Slide editor uses independent collapsible sections
     sections = stab._ed_sections
     assert list(sections) == ["cue", "routing", "colors", "text", "timing"]
@@ -256,10 +242,27 @@ def test_dropdown_panels_and_zone_context_menu(qapp: QApplication) -> None:
         assert section.body.isHidden()
     sections["cue"].set_expanded(True)
 
+    # Right-side inspector uses independent collapsible sections
+    assert list(vtab._sections) == ["analysis", "motion", "color", "zones"]
     vtab.select_panel("zones")
-    assert vtab._panel_stack.currentIndex() == 3
-    vtab.select_panel("analysis")
-    assert vtab._panel_stack.currentIndex() == 0
+    assert vtab._sections["zones"].is_expanded()
+    assert vtab._sections["analysis"].is_expanded()
+
+    # Reset restores only the Lighting Feel & Color settings
+    looks = []
+    vtab.lookChanged.connect(looks.append)
+    vtab.set_analysis_scope(
+        LookSettings(attack_ms=300.0, saturation=2.0, master_dimmer=0.3, dominant_count=6),
+        using_global=True,
+    )
+    vtab._btn_reset_color.click()
+    defaults = LookSettings()
+    for name in (
+        "master_dimmer", "attack_ms", "smoothing_ms", "gamma", "saturation",
+        "color_temp_k", "white_extract_amount", "amber_extract_amount", "intensity_floor",
+    ):
+        assert abs(getattr(looks[-1], name) - getattr(defaults, name)) < 1e-6, name
+    assert looks[-1].dominant_count == 6
 
     # Edge-of-screen popup clamping
     bounds = QRect(0, 0, 1280, 720)
