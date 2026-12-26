@@ -29,6 +29,11 @@ MIN_ACCENT_WEIGHT = 0.008  # ignore clusters under 0.8% of the frame (specks, no
 DISTINCT_DISTANCE = 45.0  # Lab a/b distance at which two colors count as fully different
 SATURATION_BOOST = 1.5  # 1.0 = colors as sampled; higher = richer light output
 
+# Temporal stabilization (scaled by the 0..1 color stability setting).
+JUMP_DISTANCE = 0.25  # RGB distance beyond which a change counts as a new color
+MAX_FADE_S = 1.5  # easing time constant at full stability
+MAX_HOLD_S = 2.0  # how long a new color must persist at full stability
+
 
 @dataclass
 class FrameAnalysis:
@@ -58,6 +63,8 @@ class VideoAnalyzer:
 
         # Previous grayscale working frame for inter-frame motion delta.
         self._prev_gray: np.ndarray | None = None
+        # One entry per palette slot, remembered between frames.
+        self._slots: list[dict] = []
         # Cached soft 2D Gaussian-feathered masks keyed by zone geometry.
         self._mask_cache: dict[tuple[float, float, float, float, float, int, int], np.ndarray] = {}
 
@@ -114,6 +121,7 @@ class VideoAnalyzer:
         self.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or first_frame.shape[0])
         self.position_frame = 0
         self._prev_gray = None
+        self._slots = []
         self.last_error = ""
         return True, ""
 
@@ -130,6 +138,7 @@ class VideoAnalyzer:
         self.height = 0
         self.position_frame = 0
         self._prev_gray = None
+        self._slots = []
 
     def reset_motion_history(self) -> None:
         self._prev_gray = None
@@ -145,6 +154,7 @@ class VideoAnalyzer:
             return None
         self.position_frame = target
         self._prev_gray = None  # Avoid a false motion spike after a jump/scrub.
+        self._slots = []  # Show the new position's colors immediately.
         return frame
 
     def read_frame(self, loop: bool = True) -> tuple[bool, np.ndarray | None, bool]:
@@ -168,6 +178,7 @@ class VideoAnalyzer:
             if ok and frame is not None:
                 self.position_frame = 0
                 self._prev_gray = None
+                self._slots = []
                 return True, frame, True
 
         return False, None, False
@@ -251,6 +262,8 @@ class VideoAnalyzer:
         dominant_count: int = 4,
         motion_weight: float = 0.55,
         motion_sensitivity: float = 1.8,
+        color_stability: float = 0.0,
+        dt_s: float = 1.0 / 30.0,
     ) -> FrameAnalysis:
         """Analyze a BGR video frame into zone colors, dominant palette, and energy."""
         small_bgr = cv2.resize(
@@ -300,6 +313,10 @@ class VideoAnalyzer:
         k = max(1, min(8, int(dominant_count)))
         dominant_colors, dominant_weights = self._extract_dominant_colors(small_rgb, k)
 
+        dominant_colors, dominant_weights = self._stabilize_colors(
+            dominant_colors, dominant_weights, color_stability, dt_s
+        )
+
         return FrameAnalysis(
             zone_colors=zone_colors,
             dominant_colors=dominant_colors,
@@ -308,6 +325,65 @@ class VideoAnalyzer:
             brightness=float(np.clip(brightness, 0.0, 1.0)),
             motion=motion,
             energy=energy,
+        )
+
+    def _stabilize_colors(
+        self,
+        colors: list[tuple[float, float, float]],
+        weights: list[float],
+        stability: float,
+        dt_s: float,
+    ) -> tuple[list[tuple[float, float, float]], list[float]]:
+        """Keep each palette slot steady from frame to frame.
+
+        Small changes are eased in. A very different color must persist for a
+        while before the slot moves to it, so brief flickers are ignored.
+        """
+        stability = max(0.0, min(1.0, float(stability)))
+        new = [np.array(c, dtype=np.float32) for c in colors]
+        if stability <= 0.0 or len(self._slots) != len(new):
+            self._slots = [
+                {"color": c, "weight": w, "pending": None, "held": 0.0, "away": 0.0}
+                for c, w in zip(new, weights)
+            ]
+            return colors, weights
+
+        # Pair new colors with slots by similarity, not by ranking order.
+        pairs = sorted(
+            (float(np.linalg.norm(slot["color"] - c)), i, j)
+            for i, slot in enumerate(self._slots)
+            for j, c in enumerate(new)
+        )
+        match: dict[int, int] = {}
+        for _, i, j in pairs:
+            if i not in match and j not in match.values():
+                match[i] = j
+
+        dt_s = max(0.0, min(0.25, float(dt_s)))
+        blend = 1.0 - float(np.exp(-dt_s / (stability * MAX_FADE_S)))
+        hold_s = stability * MAX_HOLD_S
+
+        for i, slot in enumerate(self._slots):
+            target = new[match[i]]
+            if np.linalg.norm(target - slot["color"]) <= JUMP_DISTANCE:
+                slot.update(pending=None, held=0.0, away=0.0)
+                move = True
+            else:
+                slot["away"] += dt_s
+                pending = slot["pending"]
+                if pending is not None and np.linalg.norm(target - pending) <= JUMP_DISTANCE:
+                    slot["held"] += dt_s
+                else:
+                    slot.update(pending=target, held=0.0)
+                # "away" stops constantly changing footage from freezing a slot.
+                move = slot["held"] >= hold_s or slot["away"] >= 3.0 * hold_s
+            if move:
+                slot["color"] = slot["color"] + blend * (target - slot["color"])
+                slot["weight"] += blend * (weights[match[i]] - slot["weight"])
+
+        return (
+            [tuple(float(v) for v in s["color"]) for s in self._slots],
+            [float(s["weight"]) for s in self._slots],
         )
 
     def _extract_dominant_colors(

@@ -158,6 +158,7 @@ class LookSettings:
 
     global_mode: str = "region"  # "region", "dominant", "motion"
     dominant_count: int = 4
+    color_stability: float = 0.25  # 0.0 = follow every frame, 1.0 = steadiest dominant colors
     motion_enabled: bool = True
     motion_weight: float = 0.35  # 0.0 = luminance only, 1.0 = motion delta only
     motion_sensitivity: float = 2.2
