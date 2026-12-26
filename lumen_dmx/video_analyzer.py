@@ -20,8 +20,14 @@ from .models import Zone
 # Analysis runs on a compact frame for low latency (< 2 ms/frame on CPU).
 ANALYSIS_WIDTH = 160
 ANALYSIS_HEIGHT = 90
-KMEANS_WIDTH = 64
-KMEANS_HEIGHT = 36
+KMEANS_WIDTH = 96
+KMEANS_HEIGHT = 54
+
+# Dominant-color tuning.
+CANDIDATE_CLUSTERS = 12  # over-cluster so small accents get their own group
+MIN_ACCENT_WEIGHT = 0.008  # ignore clusters under 0.8% of the frame (specks, noise)
+DISTINCT_DISTANCE = 45.0  # Lab a/b distance at which two colors count as fully different
+SATURATION_BOOST = 1.5  # 1.0 = colors as sampled; higher = richer light output
 
 
 @dataclass
@@ -307,7 +313,7 @@ class VideoAnalyzer:
     def _extract_dominant_colors(
         self, rgb_norm: np.ndarray, k: int
     ) -> tuple[list[tuple[float, float, float]], list[float]]:
-        """Extract top-K dominant colors sorted by perceptual prominence (coverage * vibrance)."""
+        """Pick K colors: the main scene color first, then vivid, distinct accents."""
         tiny = cv2.resize(rgb_norm, (KMEANS_WIDTH, KMEANS_HEIGHT), interpolation=cv2.INTER_AREA)
         pixels = tiny.reshape(-1, 3).astype(np.float32)
 
@@ -318,40 +324,78 @@ class VideoAnalyzer:
             return [col] * k, [1.0 / k] * k
 
         # Fast check for nearly uniform frames.
-        if float(pixels.std()) < 1e-3:
+        if float(pixels.std(axis=0).max()) < 1e-3:
             mean = pixels.mean(axis=0)
             col = (float(mean[0]), float(mean[1]), float(mean[2]))
             return [col] * k, [1.0 / k] * k
 
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 0.01)
+        # Cluster in Lab, where distance roughly matches perceived color difference.
+        # Lightness is down-weighted so shades of one hue don't use up the clusters.
+        lab = cv2.cvtColor(pixels.reshape(1, -1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+        features = (lab * np.array([0.5, 1.0, 1.0], dtype=np.float32)).astype(np.float32)
+        n = min(max(CANDIDATE_CLUSTERS, k), len(pixels))
+
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 0.5)
         # Deterministic seed keeps dominant swatches from jumping randomly across frames.
         cv2.setRNGSeed(42)
         try:
-            _, labels, centers = cv2.kmeans(
-                pixels, k, None, criteria, 1, cv2.KMEANS_PP_CENTERS
-            )
+            _, labels, _ = cv2.kmeans(features, n, None, criteria, 1, cv2.KMEANS_PP_CENTERS)
         except cv2.error:
             mean = pixels.mean(axis=0)
             col = (float(mean[0]), float(mean[1]), float(mean[2]))
             return [col] * k, [1.0 / k] * k
+        labels = labels.ravel()
 
-        counts = np.bincount(labels.flatten(), minlength=k).astype(np.float32)
-        total = max(1.0, float(counts.sum()))
-        weights = counts / total
+        # How colorful each pixel looks: saturation times brightness (= max - min).
+        chroma = pixels.max(axis=1) - pixels.min(axis=1)
 
-        # Score clusters so vivid, lit regions outrank tiny dark background shadows slightly,
-        # while still honoring overall frame coverage.
-        entries: list[tuple[float, tuple[float, float, float], float]] = []
-        for idx in range(k):
-            c = np.clip(centers[idx], 0.0, 1.0)
-            r, g, b = float(c[0]), float(c[1]), float(c[2])
-            mx = max(r, g, b)
-            mn = min(r, g, b)
-            sat = (mx - mn) / mx if mx > 1e-4 else 0.0
-            prominence = float(weights[idx]) * (0.45 + 0.55 * (0.5 * sat + 0.5 * mx))
-            entries.append((prominence, (r, g, b), float(weights[idx])))
+        colors: list[np.ndarray] = []
+        weights: list[float] = []
+        ab: list[np.ndarray] = []
+        for idx in range(n):
+            members = np.flatnonzero(labels == idx)
+            if members.size == 0:
+                continue
+            # Represent the cluster by its most colorful 10%, so averaging
+            # doesn't wash a glowing accent into mud.
+            vivid = members[chroma[members] >= np.percentile(chroma[members], 90)]
+            colors.append(pixels[vivid].mean(axis=0))
+            weights.append(members.size / len(pixels))
+            ab.append(lab[vivid, 1:].mean(axis=0))
 
-        entries.sort(key=lambda item: item[0], reverse=True)
-        colors = [item[1] for item in entries]
-        sorted_weights = [item[2] for item in entries]
-        return colors, sorted_weights
+        col_arr = np.array(colors)
+        w = np.array(weights)
+        ab_arr = np.array(ab)
+        vibrance = col_arr.max(axis=1) - col_arr.min(axis=1)
+
+        # First pick: the main color of the scene (coverage matters most).
+        chosen = [int(np.argmax(w * (0.3 + vibrance)))]
+        nearest = np.linalg.norm(ab_arr - ab_arr[chosen[0]], axis=1)
+
+        # Later picks: vivid colors that differ from those already chosen.
+        # The fourth root lets a small bright accent compete with a large background.
+        base = np.power(w, 0.25) * np.square(vibrance + 0.05)
+        base[w < MIN_ACCENT_WEIGHT] *= 0.05
+        while len(chosen) < min(k, len(colors)):
+            distinct = np.clip(nearest / DISTINCT_DISTANCE, 0.0, 1.0)
+            score = base * (0.05 + distinct**2)
+            score[chosen] = -1.0
+            best = int(np.argmax(score))
+            chosen.append(best)
+            nearest = np.minimum(nearest, np.linalg.norm(ab_arr - ab_arr[best], axis=1))
+
+        # Weight = share of the frame closest to each chosen color.
+        dist = np.linalg.norm(pixels[:, None, :] - col_arr[chosen][None, :, :], axis=2)
+        share = np.bincount(dist.argmin(axis=1), minlength=len(chosen)) / len(pixels)
+
+        # Push each color away from gray, keeping its brightest channel unchanged.
+        picked = col_arr[chosen]
+        peak = picked.max(axis=1, keepdims=True)
+        boosted = np.clip(peak - (peak - picked) * SATURATION_BOOST, 0.0, 1.0)
+        out_colors = [tuple(float(v) for v in c) for c in boosted]
+        out_weights = [float(v) for v in share]
+        # Keep the documented length of k.
+        while len(out_colors) < k:
+            out_colors.append(out_colors[0])
+            out_weights.append(0.0)
+        return out_colors, out_weights
