@@ -325,25 +325,6 @@ QComboBox QAbstractItemView::item {
     border-radius: 4px;
 }
 
-QComboBox#PanelSelector {
-    background-color: #1f1f1f;
-    border: 1px solid #383838;
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 12px;
-    font-weight: 700;
-    color: #ffffff;
-}
-
-QComboBox#PanelSelector:hover {
-    border-color: #555555;
-    background-color: #262626;
-}
-
-QComboBox#PanelSelector:focus {
-    border-color: #1db954;
-}
-
 /* Context Menus */
 QMenu {
     background-color: #1f1f1f;

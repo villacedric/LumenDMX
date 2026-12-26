@@ -1,8 +1,8 @@
-"""Analyzer & Zones tab: rect/circle zone canvas with right-click zone menu, right-side dropdown panels, and per-slide analysis."""
+"""Analyzer & Zones tab: rect/circle zone canvas with right-click zone menu, collapsible right-side inspector sections, and per-slide analysis."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeyEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
     QWidgetAction,
@@ -35,6 +34,7 @@ from ..models import (
     build_zone_preset,
     make_id,
 )
+from .slides_tab import _CollapsibleSection
 from .widgets import DominantPaletteBar, FixtureSwatchMonitor, VideoZoneCanvas
 
 
@@ -169,7 +169,7 @@ ANALYZER_PANEL_ITEMS: list[tuple[str, str]] = [
 
 
 class VideoTab(QWidget):
-    """Analyzer & Zones workspace with right-click zone menu and dropdown-switched right-side inspector."""
+    """Analyzer & Zones workspace with right-click zone menu and collapsible right-side inspector."""
 
     openVideoRequested = Signal()
     videoDropped = Signal(str)
@@ -349,7 +349,7 @@ class VideoTab(QWidget):
 
         root.addLayout(left, stretch=3)
 
-        # ---- Right Column: Dropdown Window Selector + Stacked Inspector Panel ----
+        # ---- Right Column: Scope Header + Collapsible Inspector Sections ----
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(8)
@@ -363,7 +363,7 @@ class VideoTab(QWidget):
 
         sel_hdr = QHBoxLayout()
         sel_hdr.setSpacing(6)
-        sel_lbl = QLabel("INSPECTOR WINDOW")
+        sel_lbl = QLabel("INSPECTOR")
         sel_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
         self._analysis_scope_badge = QLabel("GLOBAL")
         self._analysis_scope_badge.setStyleSheet(
@@ -375,17 +375,6 @@ class VideoTab(QWidget):
         sel_hdr.addWidget(self._analysis_scope_badge)
         sel_top.addLayout(sel_hdr)
 
-        # Accessible dropdown menu kept outside QScrollArea so popup never clips.
-        self._panel_selector = QComboBox()
-        self._panel_selector.setObjectName("PanelSelector")
-        self._panel_selector.setAccessibleName("Right panel window selector")
-        self._panel_selector.setToolTip("Choose which analyzer inspector window to display (Alt+Down or Up/Down arrows).")
-        self._panel_selector.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._panel_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._panel_selector.setMinimumContentsLength(18)
-        for key, label in ANALYZER_PANEL_ITEMS:
-            self._panel_selector.addItem(label, key)
-        sel_top.addWidget(self._panel_selector)
         right_col.addWidget(selector_wrap)
 
         scroll = QScrollArea()
@@ -393,14 +382,22 @@ class VideoTab(QWidget):
         scroll.setFixedWidth(332)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self._panel_stack = QStackedWidget()
-        self._panel_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        inspector = QWidget()
+        insp_lay = QVBoxLayout(inspector)
+        insp_lay.setContentsMargins(0, 0, 2, 0)
+        insp_lay.setSpacing(8)
 
-        # Page 0: Analysis Mode & Per-Slide Analysis Scope
-        page_analysis = QWidget()
-        pa_lay = QVBoxLayout(page_analysis)
-        pa_lay.setContentsMargins(0, 0, 2, 0)
-        pa_lay.setSpacing(8)
+        # Sections open and close independently; only the first starts open.
+        self._sections: dict[str, _CollapsibleSection] = {}
+        for key, title in ANALYZER_PANEL_ITEMS:
+            section = _CollapsibleSection(title, expanded=key == "analysis")
+            section.body_layout.setContentsMargins(6, 2, 6, 8)
+            self._sections[key] = section
+            insp_lay.addWidget(section)
+        insp_lay.addStretch(1)
+
+        # Section: Analysis Mode & Per-Slide Analysis Scope
+        pa_lay = self._sections["analysis"].body_layout
 
         an_scope_grp = QGroupBox("Analysis Scope")
         as_lay = QVBoxLayout(an_scope_grp)
@@ -463,16 +460,12 @@ class VideoTab(QWidget):
         hint_an.setWordWrap(True)
         hint_an.setStyleSheet("color: #8a8a8a; font-size: 11px; padding: 2px 4px; background: transparent;")
         pa_lay.addWidget(hint_an)
-        pa_lay.addStretch(1)
-        self._panel_stack.addWidget(page_analysis)
 
-        # Page 1: Motion / Energy
-        page_motion = QWidget()
-        pm_lay = QVBoxLayout(page_motion)
-        pm_lay.setContentsMargins(0, 0, 2, 0)
-        pm_lay.setSpacing(8)
+        # Section: Motion / Energy
+        pm_lay = self._sections["motion"].body_layout
 
-        eng_grp = QGroupBox("Motion && Energy")
+        eng_grp = QGroupBox()
+        eng_grp.setStyleSheet("QGroupBox { border: none; margin: 0; padding: 0; }")
         el = QVBoxLayout(eng_grp)
         el.setSpacing(6)
         self._chk_motion = QCheckBox("Modulate dimmer with frame energy")
@@ -503,7 +496,7 @@ class VideoTab(QWidget):
             "Intensity Floor",
             0.0,
             0.85,
-            0.02,
+            0.01,
             self._look.intensity_floor,
             "{:.2f}",
             "Minimum baseline brightness kept even during stillness or dark scenes, preventing fixtures from going totally dark.",
@@ -524,16 +517,12 @@ class VideoTab(QWidget):
         meters.addWidget(self._meter_motion, stretch=1)
         el.addLayout(meters)
         pm_lay.addWidget(eng_grp)
-        pm_lay.addStretch(1)
-        self._panel_stack.addWidget(page_motion)
 
-        # Page 2: Lighting Feel & Color
-        page_color = QWidget()
-        pc_lay = QVBoxLayout(page_color)
-        pc_lay.setContentsMargins(0, 0, 2, 0)
-        pc_lay.setSpacing(8)
+        # Section: Lighting Feel & Color
+        pc_lay = self._sections["color"].body_layout
 
-        feel_grp = QGroupBox("Lighting Feel && Color")
+        feel_grp = QGroupBox()
+        feel_grp.setStyleSheet("QGroupBox { border: none; margin: 0; padding: 0; }")
         fl = QVBoxLayout(feel_grp)
         fl.setSpacing(5)
         self._sl_master = _LabeledSlider(
@@ -549,7 +538,7 @@ class VideoTab(QWidget):
             "Attack (Rise)",
             0.0,
             600.0,
-            10.0,
+            5.0,
             self._look.attack_ms,
             "{:.0f} ms",
             "How fast lights snap upward to brighter colors or beat hits. Lower = punchier hits.",
@@ -558,7 +547,7 @@ class VideoTab(QWidget):
             "Smoothing (Release)",
             0.0,
             1500.0,
-            15.0,
+            5.0,
             self._look.smoothing_ms,
             "{:.0f} ms",
             "How smoothly lights glide downward between color changes. Higher = silky, flicker-free fades.",
@@ -620,17 +609,18 @@ class VideoTab(QWidget):
         ):
             s.valueChanged.connect(self._emit_look)
             fl.addWidget(s)
+
+        self._btn_reset_color = QPushButton("Reset to Defaults")
+        self._btn_reset_color.setToolTip("Restore every slider in this section to its default value.")
+        self._btn_reset_color.clicked.connect(self._reset_color_defaults)
+        fl.addWidget(self._btn_reset_color)
         pc_lay.addWidget(feel_grp)
-        pc_lay.addStretch(1)
-        self._panel_stack.addWidget(page_color)
 
-        # Page 3: Zone Layouts (quick presets & add zone; per-zone editing moved to right-click menu)
-        page_zones = QWidget()
-        pz_lay = QVBoxLayout(page_zones)
-        pz_lay.setContentsMargins(0, 0, 2, 0)
-        pz_lay.setSpacing(8)
+        # Section: Zone Layouts (quick presets & add zone; per-zone editing moved to right-click menu)
+        pz_lay = self._sections["zones"].body_layout
 
-        layout_grp = QGroupBox("Zone Layouts")
+        layout_grp = QGroupBox()
+        layout_grp.setStyleSheet("QGroupBox { border: none; margin: 0; padding: 0; }")
         ll = QVBoxLayout(layout_grp)
         ll.setSpacing(8)
 
@@ -661,13 +651,9 @@ class VideoTab(QWidget):
         zone_tip.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
         ll.addWidget(zone_tip)
         pz_lay.addWidget(layout_grp)
-        pz_lay.addStretch(1)
-        self._panel_stack.addWidget(page_zones)
 
-        self._panel_selector.currentIndexChanged.connect(self._on_panel_selected)
-        self._panel_selector.setCurrentIndex(0)
-
-        scroll.setWidget(self._panel_stack)
+        scroll.setWidget(inspector)
+        self._inspector_scroll = scroll
         right_col.addWidget(scroll, stretch=1)
         root.addLayout(right_col)
 
@@ -675,23 +661,36 @@ class VideoTab(QWidget):
         self.set_fixtures(self._fixtures)
 
     # ------------------------------------------------------------------
-    # Right-Side Window Dropdown
+    # Right-Side Inspector Sections
     # ------------------------------------------------------------------
 
-    def _on_panel_selected(self, index: int) -> None:
-        if 0 <= index < self._panel_stack.count():
-            self._panel_stack.setCurrentIndex(index)
-
     def select_panel(self, key_or_index: str | int) -> None:
-        """Select a right-side inspector window by index or key ('analysis', 'motion', 'color', 'zones')."""
+        """Expand and scroll to a section by index or key ('analysis', 'motion', 'color', 'zones')."""
+        keys = list(self._sections)
         if isinstance(key_or_index, int):
-            idx = max(0, min(self._panel_stack.count() - 1, key_or_index))
+            key = keys[max(0, min(len(keys) - 1, key_or_index))]
         else:
-            idx = self._panel_selector.findData(key_or_index)
-            if idx < 0:
-                idx = 0
-        self._panel_selector.setCurrentIndex(idx)
-        self._panel_stack.setCurrentIndex(idx)
+            key = key_or_index if key_or_index in self._sections else keys[0]
+        section = self._sections[key]
+        section.set_expanded(True)
+        # Scroll after Qt has laid out the newly shown body.
+        QTimer.singleShot(0, self, lambda: self._inspector_scroll.verticalScrollBar().setValue(section.y()))
+
+    def _reset_color_defaults(self) -> None:
+        """Restore the Lighting Feel & Color sliders; other settings are left alone."""
+        defaults = LookSettings()
+        for slider, value in (
+            (self._sl_master, defaults.master_dimmer),
+            (self._sl_attack, defaults.attack_ms),
+            (self._sl_smooth, defaults.smoothing_ms),
+            (self._sl_gamma, defaults.gamma),
+            (self._sl_sat, defaults.saturation),
+            (self._sl_cct, defaults.color_temp_k),
+            (self._sl_white, defaults.white_extract_amount),
+            (self._sl_amber, defaults.amber_extract_amount),
+        ):
+            slider.set_value(value)
+        self._emit_look()
 
     # ------------------------------------------------------------------
     # Right-Click Context Menu on Zones
