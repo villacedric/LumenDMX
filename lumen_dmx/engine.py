@@ -126,6 +126,7 @@ class LightingEngine:
         self._current_rgb_preview: np.ndarray | None = None
         self._last_analysis: FrameAnalysis | None = None
         self._last_analysis_params: tuple[int, float, float] | None = None
+        self._last_analysis_time: float = 0.0
         self._video_error: str = ""
         self._output_error: str = ""
         self._looped_event: int = 0
@@ -607,12 +608,16 @@ class LightingEngine:
                     force_reanalyze = True
 
                 if current_bgr is not None and (new_frame_ready or force_reanalyze):
+                    analysis_dt = now - self._last_analysis_time
+                    self._last_analysis_time = now
                     self._last_analysis = self._analyzer.analyze_frame(
                         current_bgr,
                         zones=zones,
                         dominant_count=look.dominant_count,
                         motion_weight=look.motion_weight,
                         motion_sensitivity=look.motion_sensitivity,
+                        color_stability=look.color_stability,
+                        dt_s=analysis_dt,
                     )
                     self._last_analysis_params = analysis_params
                     ana_fps_counter += 1

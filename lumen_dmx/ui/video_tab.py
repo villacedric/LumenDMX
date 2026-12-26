@@ -451,6 +451,18 @@ class VideoTab(QWidget):
         self._spin_dom.valueChanged.connect(self._emit_look)
         dom_row.addWidget(self._spin_dom)
         ml.addLayout(dom_row)
+
+        self._sl_stability = _LabeledSlider(
+            "Color Stability",
+            0.0,
+            1.0,
+            0.05,
+            self._look.color_stability,
+            "{:.2f}",
+            "How firmly dominant colors hold. 0.00 = follow every frame. Higher = slower, steadier changes.",
+        )
+        self._sl_stability.valueChanged.connect(self._emit_look)
+        ml.addWidget(self._sl_stability)
         pa_lay.addWidget(mode_grp)
 
         hint_an = QLabel(
@@ -995,6 +1007,7 @@ class VideoTab(QWidget):
         self._look = LookSettings(
             global_mode=str(self._cmb_mode.currentData()),
             dominant_count=int(self._spin_dom.value()),
+            color_stability=self._sl_stability.value(),
             motion_enabled=self._chk_motion.isChecked(),
             motion_weight=self._sl_motion_w.value(),
             motion_sensitivity=self._sl_motion_s.value(),
@@ -1019,6 +1032,8 @@ class VideoTab(QWidget):
         self._spin_dom.blockSignals(True)
         self._spin_dom.setValue(look.dominant_count)
         self._spin_dom.blockSignals(False)
+
+        self._sl_stability.set_value(look.color_stability)
 
         self._chk_motion.blockSignals(True)
         self._chk_motion.setChecked(look.motion_enabled)

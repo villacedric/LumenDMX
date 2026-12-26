@@ -1,4 +1,4 @@
-"""Tests for per-slide analysis, right-side dropdowns, zone context menu, output stability, defaults, Slides save/load, and restart persistence."""
+"""Tests for per-slide analysis, collapsible inspector sections, color stability, zone context menu, output stability, defaults, Slides save/load, and restart persistence."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QKeyEvent
@@ -31,6 +32,7 @@ from lumen_dmx.ui.main_window import MainWindow
 from lumen_dmx.ui.output_tab import OutputTab
 from lumen_dmx.ui.slides_tab import SlidesTab
 from lumen_dmx.ui.video_tab import VideoTab, clamp_popup_position
+from lumen_dmx.video_analyzer import VideoAnalyzer
 
 
 @pytest.fixture(scope="module")
@@ -441,3 +443,53 @@ def test_app_state_persistence_and_restart(qapp: QApplication, tmp_path: Path) -
         assert win2.output_tab.current_settings().udmx_device == "2:7"
     finally:
         win2.close()
+
+
+# ---------------------------------------------------------------------------
+# Dominant color stability
+# ---------------------------------------------------------------------------
+
+def _solid(bgr: tuple[int, int, int]) -> np.ndarray:
+    return np.full((90, 160, 3), bgr, dtype=np.uint8)
+
+
+def test_color_stability_ignores_flicker_but_follows_real_changes() -> None:
+    red, blue = _solid((0, 0, 255)), _solid((255, 0, 0))
+
+    def first_color(analyzer: VideoAnalyzer, frame: np.ndarray, stability: float):
+        return analyzer.analyze_frame(frame, [], color_stability=stability).dominant_colors[0]
+
+    # Stability 0 follows every frame.
+    analyzer = VideoAnalyzer()
+    first_color(analyzer, red, 0.0)
+    assert first_color(analyzer, blue, 0.0)[2] > 0.9
+
+    # A one-frame flash is ignored.
+    analyzer = VideoAnalyzer()
+    first_color(analyzer, red, 0.5)
+    assert first_color(analyzer, blue, 0.5)[0] > 0.9
+    assert first_color(analyzer, red, 0.5)[0] > 0.9
+
+    # A lasting change still gets through.
+    for _ in range(150):
+        color = first_color(analyzer, blue, 0.5)
+    assert color[2] > 0.9 and color[0] < 0.1
+
+    # Clearing the history (as seek, open and loop do) shows new colors at once.
+    analyzer.close()
+    assert first_color(analyzer, red, 0.5)[0] > 0.9
+
+
+def test_color_stability_is_saved_and_has_a_slider(qapp: QApplication) -> None:
+    proj = default_project()
+    vtab = VideoTab(proj.zones, proj.look, fixtures=proj.fixtures)
+    looks = []
+    vtab.lookChanged.connect(looks.append)
+
+    vtab.set_analysis_scope(LookSettings(color_stability=0.8), using_global=True)
+    assert abs(vtab._sl_stability.value() - 0.8) < 1e-6
+    vtab._sl_stability._slider.setValue(12)  # 12 steps of 0.05
+    assert abs(looks[-1].color_stability - 0.6) < 1e-6
+
+    proj.look.color_stability = 0.7
+    assert ProjectConfig.from_dict(proj.to_dict()).look.color_stability == 0.7
