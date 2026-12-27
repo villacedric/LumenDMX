@@ -87,6 +87,9 @@ class LightingEngine:
 
     def __init__(self, project: ProjectConfig | None = None) -> None:
         self._lock = threading.RLock()
+        # Guards sending, connecting and disconnecting the output backend, so a
+        # slow send doesn't hold up the UI. If both are needed, take _lock first.
+        self._io_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -118,6 +121,7 @@ class LightingEngine:
         self._loop_video: bool = bool(cfg.loop)
         self._playing: bool = False
         self._blackout: bool = False
+        self._grand_master: float = float(cfg.grand_master)
 
         # Pending one-shot commands from the UI thread
         self._pending_seek: int | None = None
@@ -154,7 +158,8 @@ class LightingEngine:
             self._thread.join(timeout=1.5)
         self._thread = None
         with self._lock:
-            self._backend.disconnect()
+            with self._io_lock:
+                self._backend.disconnect()
             self._analyzer.close()
             self._slide_renderer.close()
 
@@ -326,6 +331,10 @@ class LightingEngine:
         with self._lock:
             self._blackout = bool(blackout)
 
+    def set_grand_master(self, level: float) -> None:
+        with self._lock:
+            self._grand_master = max(0.0, min(1.0, float(level)))
+
     def set_manual_override(self, channel_1_indexed: int, value: int | None) -> None:
         with self._lock:
             key = str(int(channel_1_indexed))
@@ -350,14 +359,15 @@ class LightingEngine:
             return self._connect_backend_locked(settings)
 
     def disconnect_output(self) -> None:
-        with self._lock:
+        with self._lock, self._io_lock:
             self._backend.disconnect()
             self._output_error = ""
 
     def _connect_backend_locked(self, settings: OutputSettings) -> tuple[bool, str]:
-        self._backend.disconnect()
-        self._backend = create_backend(settings)
-        ok, err = self._backend.connect()
+        with self._io_lock:
+            self._backend.disconnect()
+            self._backend = create_backend(settings)
+            ok, err = self._backend.connect()
         self._output_error = "" if ok else err
         return ok, err
 
@@ -376,6 +386,7 @@ class LightingEngine:
             self._manual_overrides = dict(project.manual_overrides)
             self._playback_speed = float(project.playback_speed)
             self._loop_video = bool(project.loop)
+            self._grand_master = float(project.grand_master)
             self._force_reanalyze = True
             self._mapper.reset()
             self._connect_backend_locked(self._output)
@@ -514,6 +525,12 @@ class LightingEngine:
         if in_transition and self._prev_slide_frame is not None:
             progress = self._transition_elapsed_s / max(1e-4, self._transition_duration_s)
             rendered = blend_crossfade(self._prev_slide_frame, rendered, progress)
+        elif (
+            active_slide.kind == "static"
+            and self._current_bgr is not None
+            and np.array_equal(rendered, self._current_bgr)
+        ):
+            return False  # Nothing changed, so there is nothing to re-analyze.
 
         self._set_current_frame(rendered)
         return True
@@ -550,6 +567,9 @@ class LightingEngine:
                 self._pending_seek = None
                 force_reanalyze = self._force_reanalyze
                 source_mode = self._source_mode
+                grand_master = self._grand_master
+                static_colors: dict[str, str] | None = None
+                static_fade_ms = 0.0
 
                 if source_mode == "slides":
                     prev_idx = self._active_slide_index
@@ -562,7 +582,10 @@ class LightingEngine:
                         active_sl = self._slides[self._active_slide_index]
                         if not active_sl.use_global_zones and active_sl.custom_zones:
                             zones = [z.clamped() for z in active_sl.custom_zones]
-                        if not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
+                        if active_sl.kind == "static":
+                            static_colors = dict(active_sl.fixture_colors)
+                            static_fade_ms = float(active_sl.transition_ms)
+                        elif not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
                             look = copy.deepcopy(active_sl.custom_analysis)
                 else:
                     # Handle scrub/seek immediately
@@ -616,7 +639,9 @@ class LightingEngine:
                         dominant_count=look.dominant_count,
                         motion_weight=look.motion_weight,
                         motion_sensitivity=look.motion_sensitivity,
-                        color_stability=look.color_stability,
+                        # A static look has no flicker to smooth, and easing would
+                        # stall once unchanged frames stop being analyzed.
+                        color_stability=0.0 if static_colors is not None else look.color_stability,
                         dt_s=analysis_dt,
                     )
                     self._last_analysis_params = analysis_params
@@ -633,15 +658,26 @@ class LightingEngine:
                 universe=output_cfg.universe,
                 manual_overrides=overrides,
                 blackout=blackout,
+                grand_master=grand_master,
+                static_colors=static_colors,
+                static_fade_ms=static_fade_ms,
             )
             dmx_bytes = bytes(dmx_buf)
 
             # Transmit to active backend safely.
+            # Only _io_lock is held here, so the UI isn't blocked while sending.
+            send_error = ""
+            with self._io_lock:
+                backend = self._backend
+                if backend.connected:
+                    ok, err = backend.send_frame(dmx_bytes)
+                    if not ok:
+                        send_error = err
+
             with self._lock:
-                if self._backend.connected:
-                    ok, err = self._backend.send_frame(dmx_bytes)
-                    if not ok and err:
-                        self._output_error = err
+                # Ignore errors from a backend that has since been replaced.
+                if send_error and backend is self._backend:
+                    self._output_error = send_error
                 out_fps_counter += 1
 
                 if now - fps_window_start >= 0.5:

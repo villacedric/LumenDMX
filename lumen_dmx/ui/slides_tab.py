@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine import EngineSnapshot
-from ..models import LookSettings, make_id
+from ..models import Fixture, LookSettings, make_id
 from ..slides import (
     SLIDE_GROUP_NAMES,
     SLIDE_GROUPS,
@@ -264,6 +264,7 @@ class SlidesTab(QWidget):
     useSlidesModeRequested = Signal()
     editSlideZonesRequested = Signal(int)  # Jump to Analyzer & Zones for slide index
     editSlideAnalysisRequested = Signal(int)  # Jump to Analyzer & Zones (Analysis Mode) for slide index
+    grandMasterChanged = Signal(float)  # 0..1 brightness ceiling for all fixtures
 
     def __init__(
         self,
@@ -271,8 +272,12 @@ class SlidesTab(QWidget):
         auto_advance: bool = False,
         sequence_loop: bool = True,
         parent: QWidget | None = None,
+        fixtures: list[Fixture] | None = None,
+        grand_master: float = 1.0,
     ) -> None:
         super().__init__(parent)
+        self._fixtures: list[Fixture] = list(fixtures or [])
+        self._color_buttons: dict[str, _ColorButton] = {}
         self._slides: list[Slide] = [s.copy() for s in slides]
         self._selected_idx: int = 0 if self._slides else -1
         self._live_idx: int = 0
@@ -315,6 +320,10 @@ class SlidesTab(QWidget):
         self._btn_add = QPushButton("+ Slide")
         self._btn_add.setStyleSheet("padding: 5px 10px;")
         self._btn_add.clicked.connect(self._add_slide)
+        self._btn_add_static = QPushButton("+ Static Slide")
+        self._btn_add_static.setStyleSheet("padding: 5px 10px;")
+        self._btn_add_static.setToolTip("Add a slide that holds each fixture at a color you choose")
+        self._btn_add_static.clicked.connect(self._add_static_slide)
         self._btn_dup = QPushButton("Duplicate")
         self._btn_dup.setStyleSheet("padding: 5px 10px;")
         self._btn_dup.clicked.connect(self._duplicate_slide)
@@ -340,6 +349,7 @@ class SlidesTab(QWidget):
         bar.addWidget(self._chk_loop)
         bar.addStretch(1)
         bar.addWidget(self._btn_add)
+        bar.addWidget(self._btn_add_static)
         bar.addWidget(self._btn_dup)
         bar.addWidget(self._btn_del)
         bar.addWidget(self._btn_left)
@@ -371,6 +381,25 @@ class SlidesTab(QWidget):
         self._grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._grid_scroll.setWidget(self._grid_container)
         left.addWidget(self._grid_scroll, stretch=1)
+
+        # Grand master: brightness ceiling over every slide and fixture
+        gm_row = QHBoxLayout()
+        gm_row.setSpacing(8)
+        gm_lbl = QLabel("MASTER DIMMER")
+        gm_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        self._sl_grand = QSlider(Qt.Orientation.Horizontal)
+        self._sl_grand.setRange(0, 100)
+        self._sl_grand.setToolTip("Brightness ceiling for all fixtures, on every slide and video.")
+        self._sl_grand.setAccessibleName("Master dimmer")
+        self._grand_lbl = QLabel()
+        self._grand_lbl.setMinimumWidth(40)
+        self._grand_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #1ed760;")
+        self._sl_grand.valueChanged.connect(self._on_grand_changed)
+        self.set_grand_master(grand_master)
+        gm_row.addWidget(gm_lbl)
+        gm_row.addWidget(self._sl_grand, stretch=1)
+        gm_row.addWidget(self._grand_lbl)
+        left.addLayout(gm_row)
 
         # Sequence progress row
         prog_row = QHBoxLayout()
@@ -454,6 +483,10 @@ class SlidesTab(QWidget):
             )
             self._ed_sections[key] = section
             ed_lay.addWidget(section)
+
+        # Shown instead of zones/colors when the selected slide is static.
+        self._fixture_section = _CollapsibleSection("Fixture Colors", expanded=True)
+        ed_lay.insertWidget(1, self._fixture_section)
         ed_lay.addStretch(1)
 
         # Section: Slide Cue Editor
@@ -633,6 +666,7 @@ class SlidesTab(QWidget):
         right_col.addWidget(scroll, stretch=1)
         root.addLayout(right_col)
 
+        self._build_fixture_rows()
         self._rebuild_grid()
         self._load_editor_from_selected()
 
@@ -654,16 +688,32 @@ class SlidesTab(QWidget):
         self._cards.clear()
 
         cols = 3
-        for idx, slide in enumerate(self._slides):
-            card = _SlideCard(
-                index=idx,
-                slide=slide,
-                is_live=(idx == self._live_idx),
-                is_selected=(idx == self._selected_idx),
-            )
-            card.clicked.connect(self._on_card_clicked)
+        for idx in range(len(self._slides)):
+            card = self._make_card(idx)
             self._cards.append(card)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _make_card(self, index: int) -> _SlideCard:
+        card = _SlideCard(
+            index=index,
+            slide=self._slides[index],
+            is_live=(index == self._live_idx),
+            is_selected=(index == self._selected_idx),
+        )
+        card.clicked.connect(self._on_card_clicked)
+        return card
+
+    def _refresh_card(self, index: int) -> None:
+        """Redraw one card after an edit, leaving the rest of the grid alone."""
+        if not (0 <= index < len(self._cards)):
+            return
+        old = self._cards[index]
+        row, col, _, _ = self._grid.getItemPosition(self._grid.indexOf(old))
+        self._grid.removeWidget(old)
+        old.setParent(None)
+        old.deleteLater()
+        self._cards[index] = self._make_card(index)
+        self._grid.addWidget(self._cards[index], row, col)
 
     def _on_card_clicked(self, index: int) -> None:
         self._selected_idx = index
@@ -702,8 +752,69 @@ class SlidesTab(QWidget):
             self._ed_dur.setValue(s.duration_s)
             self._sync_zone_ui(s)
             self._sync_analysis_ui(s)
+            self._sync_static_ui(s)
         finally:
             self._loading_editor = False
+
+    # ------------------------------------------------------------------
+    # Static Slide Fixture Colors
+    # ------------------------------------------------------------------
+
+    def _build_fixture_rows(self) -> None:
+        layout = self._fixture_section.body_layout
+        while layout.count():
+            widget = layout.takeAt(0).widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._color_buttons.clear()
+
+        if not self._fixtures:
+            layout.addWidget(QLabel("No fixtures patched."))
+        for fx in self._fixtures:
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(fx.name)
+            name.setMinimumWidth(110)
+            button = _ColorButton("#000000")
+            button.setAccessibleName(f"Color for {fx.name}")
+            button.colorChanged.connect(lambda color, fid=fx.id: self._on_fixture_color(fid, color))
+            self._color_buttons[fx.id] = button
+            lay.addWidget(name)
+            lay.addWidget(button, stretch=1)
+            layout.addWidget(row)
+
+    def _sync_static_ui(self, s: Slide) -> None:
+        static = s.kind == "static"
+        self._fixture_section.setVisible(static)
+        self._ed_sections["routing"].setVisible(not static)
+        self._ed_sections["colors"].setVisible(not static)
+        for fid, button in self._color_buttons.items():
+            button.set_color_hex(s.fixture_colors.get(fid, "#000000"))
+
+    def _on_fixture_color(self, fixture_id: str, color: str) -> None:
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        self._slides[self._selected_idx].fixture_colors[fixture_id] = color
+        self._refresh_card(self._selected_idx)
+        self.slidesChanged.emit(self.current_slides())
+
+    def set_fixtures(self, fixtures: list[Fixture]) -> None:
+        self._fixtures = list(fixtures)
+        self._build_fixture_rows()
+        if 0 <= self._selected_idx < len(self._slides):
+            self._sync_static_ui(self._slides[self._selected_idx])
+
+    def _on_grand_changed(self, percent: int) -> None:
+        self._grand_lbl.setText(f"{percent}%")
+        self.grandMasterChanged.emit(percent / 100.0)
+
+    def set_grand_master(self, level: float) -> None:
+        self._sl_grand.blockSignals(True)
+        self._sl_grand.setValue(int(round(level * 100)))
+        self._sl_grand.blockSignals(False)
+        self._grand_lbl.setText(f"{self._sl_grand.value()}%")
 
     def _sync_zone_ui(self, s: Slide) -> None:
         self._btn_z_global.setChecked(s.use_global_zones)
@@ -736,7 +847,7 @@ class SlidesTab(QWidget):
         s = self._slides[self._selected_idx]
         s.use_global_zones = bool(use_global)
         self._sync_zone_ui(s)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _on_slide_analysis_mode_clicked(self, use_global: bool) -> None:
@@ -745,7 +856,7 @@ class SlidesTab(QWidget):
         s = self._slides[self._selected_idx]
         s.use_global_analysis = bool(use_global)
         self._sync_analysis_ui(s)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _on_edit_zones_clicked(self) -> None:
@@ -767,7 +878,7 @@ class SlidesTab(QWidget):
             if index == self._selected_idx:
                 self._sync_zone_ui(s)
             if badge_changed:
-                self._rebuild_grid()
+                self._refresh_card(index)
 
     def update_slide_analysis(
         self,
@@ -783,7 +894,7 @@ class SlidesTab(QWidget):
             if index == self._selected_idx:
                 self._sync_analysis_ui(s)
             if badge_changed:
-                self._rebuild_grid()
+                self._refresh_card(index)
 
     def _on_kind_changed(self) -> None:
         kind = str(self._ed_kind.currentData())
@@ -797,6 +908,9 @@ class SlidesTab(QWidget):
         s.title = self._ed_title.text().strip() or f"Slide {self._selected_idx + 1}"
         s.group = self._ed_group.currentText()
         s.kind = str(self._ed_kind.currentData())
+        if s.kind == "static" and not s.fixture_colors:
+            s.fixture_colors = {fx.id: "#ffffff" for fx in self._fixtures}
+        self._sync_static_ui(s)
         s.color_a = self._ed_color_a.color_hex()
         s.color_b = self._ed_color_b.color_hex()
         s.angle_deg = float(self._ed_angle.value())
@@ -809,7 +923,7 @@ class SlidesTab(QWidget):
 
         self._ed_angle_lbl.setText(f"{int(s.angle_deg)}°")
         self._ed_speed_lbl.setText(f"{s.motion_speed:.1f}x")
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _pick_slide_media(self) -> None:
@@ -825,7 +939,7 @@ class SlidesTab(QWidget):
             return
         s.media_path = path
         self._ed_media_lbl.setText(Path(path).name)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     # ------------------------------------------------------------------
@@ -842,6 +956,21 @@ class SlidesTab(QWidget):
             color_b="#f97316",
             text=f"SLIDE {len(self._slides) + 1}",
             duration_s=5.0,
+        )
+        self._slides.append(new_s)
+        self._selected_idx = len(self._slides) - 1
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+
+    def _add_static_slide(self) -> None:
+        new_s = Slide(
+            id=make_id("slide"),
+            title=f"Static {len(self._slides) + 1}",
+            group="Custom",
+            kind="static",
+            duration_s=0.0,  # hold until the operator moves on
+            fixture_colors={fx.id: "#ffffff" for fx in self._fixtures},
         )
         self._slides.append(new_s)
         self._selected_idx = len(self._slides) - 1

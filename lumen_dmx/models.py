@@ -240,6 +240,10 @@ def _deserialize_slide(raw: dict[str, Any]) -> Any:
     if "id" not in s_fields:
         s_fields["id"] = make_id("slide")
     # Preserve explicit user overrides; default missing show_text to False.
+    raw_fc = raw.get("fixture_colors")
+    s_fields["fixture_colors"] = (
+        {str(k): str(v) for k, v in raw_fc.items()} if isinstance(raw_fc, dict) else {}
+    )
     s_fields["show_text"] = bool(raw.get("show_text", False))
     s_fields["use_global_zones"] = bool(raw.get("use_global_zones", True))
     s_fields["custom_zones"] = _deserialize_zone_list(raw.get("custom_zones"))
@@ -327,6 +331,7 @@ class ProjectConfig:
     muted: bool = False
     auto_advance: bool = False
     sequence_loop: bool = True
+    grand_master: float = 1.0  # 0..1 brightness ceiling applied to every fixture
     slides: list[Any] = field(default_factory=list)  # list[Slide]
     zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
     fixtures: list[Fixture] = field(default_factory=list)
@@ -406,12 +411,18 @@ class ProjectConfig:
             except (TypeError, ValueError):
                 continue
 
+        try:
+            grand_master = max(0.0, min(1.0, float(data.get("grand_master", 1.0))))
+        except (TypeError, ValueError):
+            grand_master = 1.0
+
         source_mode = str(data.get("source_mode", "slides"))
         if source_mode not in ("slides", "video_file"):
             source_mode = "slides"
 
         return cls(
             version=str(data.get("version", SCHEMA_VERSION)),
+            grand_master=grand_master,
             source_mode=source_mode,
             video_path=str(data.get("video_path", "")),
             playback_speed=max(0.1, min(4.0, float(data.get("playback_speed", 1.0)))),

@@ -24,6 +24,7 @@ SLIDE_KINDS: list[tuple[str, str]] = [
     ("plasma", "Plasma / Aura"),
     ("pulse", "Beat Pulse"),
     ("solid", "Solid Color"),
+    ("static", "Static Fixture Colors"),
     ("image", "Image File"),
     ("video", "Video Loop"),
 ]
@@ -90,6 +91,8 @@ class Slide:
     custom_zones: list[Zone] = field(default_factory=list)
     use_global_analysis: bool = True
     custom_analysis: LookSettings | None = None
+    # "static" slides only: fixture ID -> '#RRGGBB'. Fixtures not listed stay off.
+    fixture_colors: dict[str, str] = field(default_factory=dict)
 
     def copy(self) -> "Slide":
         """Return a deep copy preserving the same slide ID."""
@@ -112,6 +115,7 @@ class Slide:
             custom_zones=[z.clamped() for z in self.custom_zones],
             use_global_analysis=self.use_global_analysis,
             custom_analysis=copy.deepcopy(self.custom_analysis) if self.custom_analysis is not None else None,
+            fixture_colors=dict(self.fixture_colors),
         )
 
     def clone(self) -> "Slide":
@@ -349,6 +353,15 @@ class SlideRenderer:
 
         kind = slide.kind
         frame: np.ndarray | None = None
+
+        if kind == "static":
+            # One stripe per fixture color, so thumbnails and preview show the look.
+            frame = np.zeros((height, width, 3), dtype=np.uint8)
+            colors = list(slide.fixture_colors.values())
+            for i, hex_color in enumerate(colors):
+                x0, x1 = i * width // len(colors), (i + 1) * width // len(colors)
+                frame[:, x0:x1] = hex_to_bgr(hex_color)
+            return self._draw_overlay_text(frame, slide)
 
         if kind == "image":
             img = self._load_image_cover(slide.media_path, width, height)

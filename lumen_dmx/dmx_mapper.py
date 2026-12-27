@@ -19,6 +19,7 @@ import math
 from dataclasses import dataclass
 
 from .models import Fixture, LookSettings
+from .slides import hex_to_bgr
 from .video_analyzer import FrameAnalysis
 
 
@@ -226,6 +227,9 @@ class DMXMapper:
         universe: int = 1,
         manual_overrides: dict[str, int] | None = None,
         blackout: bool = False,
+        grand_master: float = 1.0,
+        static_colors: dict[str, str] | None = None,
+        static_fade_ms: float = 0.0,
     ) -> tuple[bytearray, list[FixtureOutputState]]:
         """Compute a 512-byte DMX buffer for `universe` and preview swatches for all fixtures."""
         dmx = bytearray(512)
@@ -244,11 +248,23 @@ class DMXMapper:
                 del self._states[stale_id]
 
         kr, kg, kb = kelvin_to_rgb_gain(look.color_temp_k)
+        grand = max(0.0, min(1.0, float(grand_master)))
+        static = static_colors is not None
+        # Static looks fade over the slide's crossfade time (~95% after that long).
+        attack_ms = static_fade_ms / 3.0 if static else look.attack_ms
+        release_ms = static_fade_ms / 3.0 if static else look.smoothing_ms
+        # Channels the grand master also limits when Simple Desk overrides them.
+        intensity_channels: set[int] = set()
 
         for fx in fixtures:
             st = self._states.setdefault(fx.id, _SmoothColor())
 
-            if analysis is not None and fx.enabled:
+            if static and fx.enabled:
+                # Colors are used as picked: no analysis, saturation, CCT or motion.
+                b8, g8, r8 = hex_to_bgr(static_colors.get(fx.id, "#000000"))
+                tr, tg, tb, mode_used = r8 / 255.0, g8 / 255.0, b8 / 255.0, "static"
+                tdim = max(0.0, min(1.0, look.master_dimmer)) * max(0.0, min(1.0, fx.dimmer_scale))
+            elif analysis is not None and fx.enabled:
                 tr, tg, tb, tdim, mode_used = self._resolve_target(
                     fx, analysis, look, self._smooth_energy
                 )
@@ -261,17 +277,19 @@ class DMXMapper:
                 tr, tg, tb, tdim, mode_used = 0.0, 0.0, 0.0, 0.0, "off"
 
             # Asymmetric EMA smoothing (fast attack, smooth release glide).
-            st.r = _asymmetric_ema(st.r, tr, dt_s, look.attack_ms, look.smoothing_ms)
-            st.g = _asymmetric_ema(st.g, tg, dt_s, look.attack_ms, look.smoothing_ms)
-            st.b = _asymmetric_ema(st.b, tb, dt_s, look.attack_ms, look.smoothing_ms)
-            st.dimmer = _asymmetric_ema(st.dimmer, tdim, dt_s, look.attack_ms, look.smoothing_ms)
+            st.r = _asymmetric_ema(st.r, tr, dt_s, attack_ms, release_ms)
+            st.g = _asymmetric_ema(st.g, tg, dt_s, attack_ms, release_ms)
+            st.b = _asymmetric_ema(st.b, tb, dt_s, attack_ms, release_ms)
+            st.dimmer = _asymmetric_ema(st.dimmer, tdim, dt_s, attack_ms, release_ms)
 
             # Apply perceptual LED gamma curve to color channels, and keep dimmer smooth
             # without double-crushing midtones.
-            gr = apply_gamma(st.r, look.gamma)
-            gg = apply_gamma(st.g, look.gamma)
-            gb = apply_gamma(st.b, look.gamma)
-            gdim = apply_gamma(st.dimmer, 1.05)
+            gamma = 1.0 if static else look.gamma
+            gr = apply_gamma(st.r, gamma)
+            gg = apply_gamma(st.g, gamma)
+            gb = apply_gamma(st.b, gamma)
+            # Applied after smoothing so the grand master responds immediately.
+            gdim = apply_gamma(st.dimmer, 1.05) * grand
 
             has_w = "W" in fx.channels
             has_a = "A" in fx.channels
@@ -320,6 +338,11 @@ class DMXMapper:
             if fx.universe != universe or not fx.enabled or blackout:
                 continue
 
+            for offset, code in enumerate(fx.channels):
+                index = (fx.address - 1) + offset
+                if code == "D" or ("D" not in fx.channels and code in ("R", "G", "B", "W", "A")):
+                    intensity_channels.add(index)
+
             # If fixture has a dedicated Dimmer channel, keep full 8-bit color on RGBWA
             # and apply intensity via D; otherwise pre-multiply color by dimmer.
             scale = 1.0 if has_d else gdim
@@ -351,7 +374,10 @@ class DMXMapper:
                 try:
                     idx = int(ch_str) - 1
                     if 0 <= idx < 512:
-                        dmx[idx] = max(0, min(255, int(val)))
+                        level = max(0, min(255, int(val)))
+                        if idx in intensity_channels:
+                            level = int(round(level * grand))
+                        dmx[idx] = level
                 except (TypeError, ValueError):
                     continue
 
