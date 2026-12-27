@@ -520,6 +520,12 @@ class LightingEngine:
         if in_transition and self._prev_slide_frame is not None:
             progress = self._transition_elapsed_s / max(1e-4, self._transition_duration_s)
             rendered = blend_crossfade(self._prev_slide_frame, rendered, progress)
+        elif (
+            active_slide.kind == "static"
+            and self._current_bgr is not None
+            and np.array_equal(rendered, self._current_bgr)
+        ):
+            return False  # Nothing changed, so there is nothing to re-analyze.
 
         self._set_current_frame(rendered)
         return True
@@ -628,7 +634,9 @@ class LightingEngine:
                         dominant_count=look.dominant_count,
                         motion_weight=look.motion_weight,
                         motion_sensitivity=look.motion_sensitivity,
-                        color_stability=look.color_stability,
+                        # A static look has no flicker to smooth, and easing would
+                        # stall once unchanged frames stop being analyzed.
+                        color_stability=0.0 if static_colors is not None else look.color_stability,
                         dt_s=analysis_dt,
                     )
                     self._last_analysis_params = analysis_params

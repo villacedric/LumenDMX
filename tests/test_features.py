@@ -548,3 +548,23 @@ def test_static_slide_editor_and_saving(qapp: QApplication) -> None:
     tab.grandMasterChanged.connect(levels.append)
     tab._sl_grand.setValue(25)
     assert levels == [0.25]
+
+
+def test_editing_redraws_only_the_edited_card(qapp: QApplication) -> None:
+    tab = SlidesTab(default_project().slides)
+    before = list(tab._cards)
+    tab._ed_title.setText("Renamed")
+    assert tab._cards[0] is not before[0]
+    assert tab._cards[1:] == before[1:]
+    assert tab._grid.count() == len(before)
+
+
+def test_unchanged_static_slide_is_not_reprocessed() -> None:
+    proj = default_project()
+    proj.slides = [Slide(id="s", kind="static", fixture_colors={"fix_1": "#ff0000"})]
+    engine = LightingEngine(proj)
+    engine._force_reanalyze = False
+    assert engine._step_slides_locked(0.05, 1.0)  # first frame
+    assert not engine._step_slides_locked(0.05, 1.0)  # same picture again
+    engine._slides[0].fixture_colors["fix_1"] = "#00ff00"
+    assert engine._step_slides_locked(0.05, 1.0)

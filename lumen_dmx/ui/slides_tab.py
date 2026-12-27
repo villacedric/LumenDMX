@@ -688,16 +688,32 @@ class SlidesTab(QWidget):
         self._cards.clear()
 
         cols = 3
-        for idx, slide in enumerate(self._slides):
-            card = _SlideCard(
-                index=idx,
-                slide=slide,
-                is_live=(idx == self._live_idx),
-                is_selected=(idx == self._selected_idx),
-            )
-            card.clicked.connect(self._on_card_clicked)
+        for idx in range(len(self._slides)):
+            card = self._make_card(idx)
             self._cards.append(card)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _make_card(self, index: int) -> _SlideCard:
+        card = _SlideCard(
+            index=index,
+            slide=self._slides[index],
+            is_live=(index == self._live_idx),
+            is_selected=(index == self._selected_idx),
+        )
+        card.clicked.connect(self._on_card_clicked)
+        return card
+
+    def _refresh_card(self, index: int) -> None:
+        """Redraw one card after an edit, leaving the rest of the grid alone."""
+        if not (0 <= index < len(self._cards)):
+            return
+        old = self._cards[index]
+        row, col, _, _ = self._grid.getItemPosition(self._grid.indexOf(old))
+        self._grid.removeWidget(old)
+        old.setParent(None)
+        old.deleteLater()
+        self._cards[index] = self._make_card(index)
+        self._grid.addWidget(self._cards[index], row, col)
 
     def _on_card_clicked(self, index: int) -> None:
         self._selected_idx = index
@@ -781,7 +797,7 @@ class SlidesTab(QWidget):
         if not (0 <= self._selected_idx < len(self._slides)):
             return
         self._slides[self._selected_idx].fixture_colors[fixture_id] = color
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def set_fixtures(self, fixtures: list[Fixture]) -> None:
@@ -831,7 +847,7 @@ class SlidesTab(QWidget):
         s = self._slides[self._selected_idx]
         s.use_global_zones = bool(use_global)
         self._sync_zone_ui(s)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _on_slide_analysis_mode_clicked(self, use_global: bool) -> None:
@@ -840,7 +856,7 @@ class SlidesTab(QWidget):
         s = self._slides[self._selected_idx]
         s.use_global_analysis = bool(use_global)
         self._sync_analysis_ui(s)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _on_edit_zones_clicked(self) -> None:
@@ -862,7 +878,7 @@ class SlidesTab(QWidget):
             if index == self._selected_idx:
                 self._sync_zone_ui(s)
             if badge_changed:
-                self._rebuild_grid()
+                self._refresh_card(index)
 
     def update_slide_analysis(
         self,
@@ -878,7 +894,7 @@ class SlidesTab(QWidget):
             if index == self._selected_idx:
                 self._sync_analysis_ui(s)
             if badge_changed:
-                self._rebuild_grid()
+                self._refresh_card(index)
 
     def _on_kind_changed(self) -> None:
         kind = str(self._ed_kind.currentData())
@@ -907,7 +923,7 @@ class SlidesTab(QWidget):
 
         self._ed_angle_lbl.setText(f"{int(s.angle_deg)}°")
         self._ed_speed_lbl.setText(f"{s.motion_speed:.1f}x")
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     def _pick_slide_media(self) -> None:
@@ -923,7 +939,7 @@ class SlidesTab(QWidget):
             return
         s.media_path = path
         self._ed_media_lbl.setText(Path(path).name)
-        self._rebuild_grid()
+        self._refresh_card(self._selected_idx)
         self.slidesChanged.emit(self.current_slides())
 
     # ------------------------------------------------------------------

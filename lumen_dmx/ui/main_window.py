@@ -334,6 +334,9 @@ class MainWindow(QMainWindow):
     def switch_page(self, index: int) -> None:
         idx = max(0, min(self.stack.count() - 1, index))
         self.stack.setCurrentIndex(idx)
+        # Hidden tabs are not updated, so refresh the new one straight away.
+        if hasattr(self, "_engine"):
+            self._update_visible_tab(self._engine.get_snapshot())
         if 0 <= idx < len(self._nav_buttons):
             self._nav_buttons[idx].setChecked(True)
 
@@ -860,6 +863,13 @@ class MainWindow(QMainWindow):
     # Live Snapshot Tick
     # ------------------------------------------------------------------
 
+    def _update_visible_tab(self, snap) -> None:
+        """Only the tab on screen needs redrawing."""
+        page = self.stack.currentWidget()
+        for tab in (self.slides_tab, self.video_tab, self.output_tab, self.simple_desk_tab):
+            if tab is page:
+                tab.update_snapshot(snap)
+
     def _on_tick(self) -> None:
         snap = self._engine.get_snapshot()
 
@@ -881,10 +891,7 @@ class MainWindow(QMainWindow):
             self._last_synced_using_global_analysis = snap.active_slide_using_global_analysis
             self._sync_analyzer_scope(snap)
 
-        self.slides_tab.update_snapshot(snap)
-        self.video_tab.update_snapshot(snap)
-        self.output_tab.update_snapshot(snap)
-        self.simple_desk_tab.update_snapshot(snap)
+        self._update_visible_tab(snap)
 
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
         if snap.blackout:
