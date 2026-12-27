@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QGroupBox, QLineEdit, QScrollArea
 
 from lumen_dmx.dmx_mapper import DMXMapper
-from lumen_dmx.dmx_output import BACKEND_CHOICES
+from lumen_dmx.dmx_output import BACKEND_CHOICES, MockDMXBackend
 from lumen_dmx.engine import EngineSnapshot, LightingEngine
 from lumen_dmx.models import (
     SLIDES_FILE_FORMAT,
@@ -568,3 +569,38 @@ def test_unchanged_static_slide_is_not_reprocessed() -> None:
     assert not engine._step_slides_locked(0.05, 1.0)  # same picture again
     engine._slides[0].fixture_colors["fix_1"] = "#00ff00"
     assert engine._step_slides_locked(0.05, 1.0)
+
+
+def test_slow_output_send_does_not_block_ui_calls() -> None:
+    sending, release = threading.Event(), threading.Event()
+
+    class SlowBackend(MockDMXBackend):
+        def send_frame(self, dmx_data):
+            sending.set()
+            release.wait(5.0)
+            return super().send_frame(dmx_data)
+
+    engine = LightingEngine(default_project())
+    slow = SlowBackend()
+    slow.connect()
+    engine._backend = slow
+    engine.start()
+    try:
+        assert sending.wait(2.0)
+
+        # A UI call completes while the send is still stuck.
+        started = time.monotonic()
+        engine.go_to_slide(1)
+        assert time.monotonic() - started < 0.5
+
+        # Disconnecting still waits for the send to finish.
+        closer = threading.Thread(target=engine.disconnect_output)
+        closer.start()
+        closer.join(0.2)
+        assert closer.is_alive() and slow.connected
+        release.set()
+        closer.join(2.0)
+        assert not closer.is_alive() and not slow.connected
+    finally:
+        release.set()
+        engine.stop()

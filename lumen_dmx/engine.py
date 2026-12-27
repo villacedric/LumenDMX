@@ -87,6 +87,9 @@ class LightingEngine:
 
     def __init__(self, project: ProjectConfig | None = None) -> None:
         self._lock = threading.RLock()
+        # Guards sending, connecting and disconnecting the output backend, so a
+        # slow send doesn't hold up the UI. If both are needed, take _lock first.
+        self._io_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -155,7 +158,8 @@ class LightingEngine:
             self._thread.join(timeout=1.5)
         self._thread = None
         with self._lock:
-            self._backend.disconnect()
+            with self._io_lock:
+                self._backend.disconnect()
             self._analyzer.close()
             self._slide_renderer.close()
 
@@ -355,14 +359,15 @@ class LightingEngine:
             return self._connect_backend_locked(settings)
 
     def disconnect_output(self) -> None:
-        with self._lock:
+        with self._lock, self._io_lock:
             self._backend.disconnect()
             self._output_error = ""
 
     def _connect_backend_locked(self, settings: OutputSettings) -> tuple[bool, str]:
-        self._backend.disconnect()
-        self._backend = create_backend(settings)
-        ok, err = self._backend.connect()
+        with self._io_lock:
+            self._backend.disconnect()
+            self._backend = create_backend(settings)
+            ok, err = self._backend.connect()
         self._output_error = "" if ok else err
         return ok, err
 
@@ -660,11 +665,19 @@ class LightingEngine:
             dmx_bytes = bytes(dmx_buf)
 
             # Transmit to active backend safely.
+            # Only _io_lock is held here, so the UI isn't blocked while sending.
+            send_error = ""
+            with self._io_lock:
+                backend = self._backend
+                if backend.connected:
+                    ok, err = backend.send_frame(dmx_bytes)
+                    if not ok:
+                        send_error = err
+
             with self._lock:
-                if self._backend.connected:
-                    ok, err = self._backend.send_frame(dmx_bytes)
-                    if not ok and err:
-                        self._output_error = err
+                # Ignore errors from a backend that has since been replaced.
+                if send_error and backend is self._backend:
+                    self._output_error = send_error
                 out_fps_counter += 1
 
                 if now - fps_window_start >= 0.5:
