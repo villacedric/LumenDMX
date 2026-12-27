@@ -293,6 +293,8 @@ class MainWindow(QMainWindow):
             self._project.slides,
             auto_advance=self._project.auto_advance,
             sequence_loop=self._project.sequence_loop,
+            fixtures=self._project.fixtures,
+            grand_master=self._project.grand_master,
         )
         self.video_tab = VideoTab(
             self._project.zones,
@@ -355,6 +357,7 @@ class MainWindow(QMainWindow):
         self.slides_tab.useSlidesModeRequested.connect(self._on_use_slides_mode)
         self.slides_tab.editSlideZonesRequested.connect(self._on_edit_slide_zones)
         self.slides_tab.editSlideAnalysisRequested.connect(self._on_edit_slide_analysis)
+        self.slides_tab.grandMasterChanged.connect(self._on_grand_master_changed)
 
         # Video / Analyzer tab
         self.video_tab.openVideoRequested.connect(self._open_video_dialog)
@@ -725,7 +728,13 @@ class MainWindow(QMainWindow):
         self._project.fixtures = fixtures
         self._engine.update_fixtures(fixtures)
         self.video_tab.set_fixtures(fixtures)
+        self.slides_tab.set_fixtures(fixtures)
         self.simple_desk_tab.set_fixtures(fixtures)
+        self._schedule_save()
+
+    def _on_grand_master_changed(self, level: float) -> None:
+        self._project.grand_master = level
+        self._engine.set_grand_master(level)
         self._schedule_save()
 
     def _on_output_settings_changed(self, settings) -> None:

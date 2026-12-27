@@ -118,6 +118,7 @@ class LightingEngine:
         self._loop_video: bool = bool(cfg.loop)
         self._playing: bool = False
         self._blackout: bool = False
+        self._grand_master: float = float(cfg.grand_master)
 
         # Pending one-shot commands from the UI thread
         self._pending_seek: int | None = None
@@ -326,6 +327,10 @@ class LightingEngine:
         with self._lock:
             self._blackout = bool(blackout)
 
+    def set_grand_master(self, level: float) -> None:
+        with self._lock:
+            self._grand_master = max(0.0, min(1.0, float(level)))
+
     def set_manual_override(self, channel_1_indexed: int, value: int | None) -> None:
         with self._lock:
             key = str(int(channel_1_indexed))
@@ -376,6 +381,7 @@ class LightingEngine:
             self._manual_overrides = dict(project.manual_overrides)
             self._playback_speed = float(project.playback_speed)
             self._loop_video = bool(project.loop)
+            self._grand_master = float(project.grand_master)
             self._force_reanalyze = True
             self._mapper.reset()
             self._connect_backend_locked(self._output)
@@ -550,6 +556,9 @@ class LightingEngine:
                 self._pending_seek = None
                 force_reanalyze = self._force_reanalyze
                 source_mode = self._source_mode
+                grand_master = self._grand_master
+                static_colors: dict[str, str] | None = None
+                static_fade_ms = 0.0
 
                 if source_mode == "slides":
                     prev_idx = self._active_slide_index
@@ -562,7 +571,10 @@ class LightingEngine:
                         active_sl = self._slides[self._active_slide_index]
                         if not active_sl.use_global_zones and active_sl.custom_zones:
                             zones = [z.clamped() for z in active_sl.custom_zones]
-                        if not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
+                        if active_sl.kind == "static":
+                            static_colors = dict(active_sl.fixture_colors)
+                            static_fade_ms = float(active_sl.transition_ms)
+                        elif not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
                             look = copy.deepcopy(active_sl.custom_analysis)
                 else:
                     # Handle scrub/seek immediately
@@ -633,6 +645,9 @@ class LightingEngine:
                 universe=output_cfg.universe,
                 manual_overrides=overrides,
                 blackout=blackout,
+                grand_master=grand_master,
+                static_colors=static_colors,
+                static_fade_ms=static_fade_ms,
             )
             dmx_bytes = bytes(dmx_buf)
 

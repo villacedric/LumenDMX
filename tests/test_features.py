@@ -13,6 +13,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication, QGroupBox, QLineEdit, QScrollArea
 
+from lumen_dmx.dmx_mapper import DMXMapper
 from lumen_dmx.dmx_output import BACKEND_CHOICES
 from lumen_dmx.engine import EngineSnapshot, LightingEngine
 from lumen_dmx.models import (
@@ -493,3 +494,57 @@ def test_color_stability_is_saved_and_has_a_slider(qapp: QApplication) -> None:
 
     proj.look.color_stability = 0.7
     assert ProjectConfig.from_dict(proj.to_dict()).look.color_stability == 0.7
+
+
+# ---------------------------------------------------------------------------
+# Static slides and grand master
+# ---------------------------------------------------------------------------
+
+def test_static_colors_and_grand_master_output() -> None:
+    proj = default_project()
+    colors = {"fix_1": "#ff0000", "fix_2": "#008000"}
+
+    def render(grand: float, overrides=None):
+        _, swatches = (mapper := DMXMapper()).map_frame(
+            None, proj.fixtures, proj.look, dt_s=0.025, static_colors=colors,
+            grand_master=grand, manual_overrides=overrides,
+        )
+        return mapper, swatches
+
+    # Colors come out as picked; unlisted fixtures stay off.
+    _, full = render(1.0)
+    assert (full[0].r, full[0].g, full[0].b) == (255, 0, 0)
+    assert (full[1].r, full[1].g, full[1].b) == (0, 128, 0)
+    assert (full[2].r, full[2].g, full[2].b) == (0, 0, 0)
+
+    _, half = render(0.5)
+    assert half[0].r == 128 and half[1].g == 64
+
+    # The ceiling also limits Simple Desk overrides on fixture channels only.
+    dmx, _ = DMXMapper().map_frame(
+        None, proj.fixtures, proj.look, dt_s=0.025, grand_master=0.5,
+        manual_overrides={"1": 200, "100": 200},
+    )
+    assert dmx[0] == 100 and dmx[99] == 200
+
+
+def test_static_slide_editor_and_saving(qapp: QApplication) -> None:
+    proj = default_project()
+    tab = SlidesTab(proj.slides, fixtures=proj.fixtures)
+    tab._btn_add_static.click()
+    slide = tab.current_slides()[-1]
+    assert slide.kind == "static"
+    assert set(slide.fixture_colors) == {fx.id for fx in proj.fixtures}
+    assert not tab._fixture_section.isHidden()
+
+    tab._on_fixture_color("fix_1", "#123456")
+    proj.slides = tab.current_slides()
+    proj.grand_master = 0.4
+    loaded = ProjectConfig.from_dict(proj.to_dict())
+    assert loaded.slides[-1].fixture_colors["fix_1"] == "#123456"
+    assert loaded.grand_master == 0.4
+
+    levels = []
+    tab.grandMasterChanged.connect(levels.append)
+    tab._sl_grand.setValue(25)
+    assert levels == [0.25]
