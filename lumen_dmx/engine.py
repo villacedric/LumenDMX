@@ -27,6 +27,7 @@ A single dedicated daemon thread (`LightingEngine._loop`) runs at `output.refres
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -40,6 +41,13 @@ from .models import Fixture, LookSettings, OutputSettings, ProjectConfig, Zone
 from .slides import Slide, SlideRenderer, blend_crossfade, default_slides
 from .video_analyzer import FrameAnalysis, VideoAnalyzer
 
+
+logger = logging.getLogger(__name__)
+
+# USB adapters drop their connection on a failed send (loose cable, hub hiccup).
+USB_BACKENDS = ("udmx", "open_dmx", "dmx_usb_pro")
+RECONNECT_EVERY_S = 2.0
+ERROR_SHOWN_FOR_S = 5.0
 
 SLIDE_RENDER_W = 640
 SLIDE_RENDER_H = 360
@@ -79,6 +87,8 @@ class EngineSnapshot:
     packets_sent: int = 0
     error_message: str = ""
     video_error: str = ""
+    reconnecting: bool = False  # A USB adapter is gone and being retried
+    engine_error: str = ""  # Something went wrong inside the lighting loop
     looped_event: int = 0  # Increments whenever video playback wraps around
 
 
@@ -133,6 +143,12 @@ class LightingEngine:
         self._last_analysis_time: float = 0.0
         self._video_error: str = ""
         self._output_error: str = ""
+        self._auto_reconnect = True  # off after a manual disconnect
+        self._next_reconnect = 0.0
+        self._engine_error: str = ""
+        self._engine_error_until = 0.0
+        self._last_good_dmx = bytes(512)
+        self._last_good_swatches: list[FixtureOutputState] = []
         self._looped_event: int = 0
 
         self._snapshot = EngineSnapshot()
@@ -366,11 +382,14 @@ class LightingEngine:
 
     def disconnect_output(self) -> None:
         with self._lock, self._io_lock:
+            self._auto_reconnect = False
             self._backend.disconnect()
             self._output_error = ""
 
     def _connect_backend_locked(self, settings: OutputSettings) -> tuple[bool, str]:
         with self._io_lock:
+            self._auto_reconnect = True
+            self._next_reconnect = time.monotonic() + RECONNECT_EVERY_S
             self._backend.disconnect()
             self._backend = create_backend(settings)
             ok, err = self._backend.connect()
@@ -414,6 +433,37 @@ class LightingEngine:
         else:
             resized = bgr
         self._current_rgb_preview = np.ascontiguousarray(cv2.cvtColor(resized, cv2.COLOR_BGR2RGB))
+
+    def _needs_reconnect(self) -> bool:
+        return (
+            self._auto_reconnect
+            and not self._backend.connected
+            and self._backend.backend_id in USB_BACKENDS
+        )
+
+    def _try_reconnect(self, now: float) -> None:
+        """Reopen a lost USB adapter. Runs on the engine thread."""
+        with self._io_lock:
+            if not self._needs_reconnect() or now < self._next_reconnect:
+                return
+            self._next_reconnect = now + RECONNECT_EVERY_S
+            backend = self._backend
+            try:
+                ok, err = backend.connect()
+            except Exception as exc:
+                ok, err = False, str(exc)
+        with self._lock:
+            if backend is self._backend:
+                self._output_error = "" if ok else err
+        if ok:
+            logger.info("DMX adapter reconnected")
+
+    def _report_error(self, where: str, exc: Exception) -> None:
+        message = f"{where} failed: {type(exc).__name__}: {exc}"
+        if message != self._engine_error:  # once, not at every tick
+            logger.error(message, exc_info=exc)
+        self._engine_error = message
+        self._engine_error_until = time.monotonic() + ERROR_SHOWN_FOR_S
 
     def _publish_snapshot(
         self,
@@ -461,6 +511,8 @@ class LightingEngine:
             output_fps=output_fps,
             playing=is_playing,
             blackout=self._blackout,
+            reconnecting=self._needs_reconnect(),
+            engine_error=self._engine_error,
             backend_id=self._backend.backend_id,
             backend_connected=self._backend.connected,
             backend_status=self._backend.status_summary(),
@@ -553,151 +605,175 @@ class LightingEngine:
         measured_ana_fps = 0.0
 
         while not self._stop_event.is_set():
-            now = time.monotonic()
-            dt = max(1e-4, min(0.25, now - last_tick))
-            last_tick = now
+            try:
+                now = time.monotonic()
+                dt = max(1e-4, min(0.25, now - last_tick))
+                last_tick = now
 
-            new_frame_ready = False
+                new_frame_ready = False
 
-            with self._lock:
-                zones = list(self._zones)
-                fixtures = list(self._fixtures)
-                look = copy.deepcopy(self._look)
-                output_cfg = copy.deepcopy(self._output)
-                overrides = dict(self._manual_overrides)
-                blackout = self._blackout
-                playing = self._playing
-                speed = self._playback_speed
-                loop_video = self._loop_video
-                pending_seek = self._pending_seek
-                self._pending_seek = None
-                force_reanalyze = self._force_reanalyze
-                source_mode = self._source_mode
-                grand_master = self._grand_master
-                static_colors: dict[str, str] | None = None
-                static_fade_ms = 0.0
+                with self._lock:
+                    zones = list(self._zones)
+                    fixtures = list(self._fixtures)
+                    look = copy.deepcopy(self._look)
+                    output_cfg = copy.deepcopy(self._output)
+                    overrides = dict(self._manual_overrides)
+                    blackout = self._blackout
+                    playing = self._playing
+                    speed = self._playback_speed
+                    loop_video = self._loop_video
+                    pending_seek = self._pending_seek
+                    self._pending_seek = None
+                    force_reanalyze = self._force_reanalyze
+                    source_mode = self._source_mode
+                    grand_master = self._grand_master
+                    static_colors: dict[str, str] | None = None
+                    static_fade_ms = 0.0
 
-                if source_mode == "slides":
-                    prev_idx = self._active_slide_index
-                    new_frame_ready = self._step_slides_locked(dt, speed)
-                    if self._active_slide_index != prev_idx:
-                        force_reanalyze = True
-                    last_video_time = now
-                    video_accum = 0.0
-                    if self._slides and 0 <= self._active_slide_index < len(self._slides):
-                        active_sl = self._slides[self._active_slide_index]
-                        if not active_sl.use_global_zones and active_sl.custom_zones:
-                            zones = [z.clamped() for z in active_sl.custom_zones]
-                        if active_sl.kind == "static":
-                            static_colors = dict(active_sl.fixture_colors)
-                            static_fade_ms = float(active_sl.transition_ms)
-                        elif not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
-                            look = copy.deepcopy(active_sl.custom_analysis)
-                else:
-                    # Handle scrub/seek immediately
-                    if pending_seek is not None and self._analyzer.is_open:
-                        seeked = self._analyzer.seek(pending_seek)
-                        if seeked is not None:
-                            self._set_current_frame(seeked)
-                            new_frame_ready = True
+                    if source_mode == "slides":
+                        prev_idx = self._active_slide_index
+                        new_frame_ready = self._step_slides_locked(dt, speed)
+                        if self._active_slide_index != prev_idx:
+                            force_reanalyze = True
+                        last_video_time = now
                         video_accum = 0.0
-                        last_video_time = now
-
-                    # Advance playback frame clock when playing
-                    if playing and self._analyzer.is_open:
-                        frame_period = 1.0 / max(1.0, self._analyzer.fps * speed)
-                        video_accum += min(0.25, now - last_video_time)
-                        last_video_time = now
-                        steps = 0
-                        while video_accum >= frame_period and steps < 3:
-                            ok, frame, looped = self._analyzer.read_frame(loop=loop_video)
-                            video_accum -= frame_period
-                            steps += 1
-                            if looped:
-                                self._looped_event += 1
-                            if ok and frame is not None:
-                                self._set_current_frame(frame)
-                                new_frame_ready = True
-                            elif not loop_video:
-                                self._playing = False
-                                video_accum = 0.0
-                                break
+                        if self._slides and 0 <= self._active_slide_index < len(self._slides):
+                            active_sl = self._slides[self._active_slide_index]
+                            if not active_sl.use_global_zones and active_sl.custom_zones:
+                                zones = [z.clamped() for z in active_sl.custom_zones]
+                            if active_sl.kind == "static":
+                                static_colors = dict(active_sl.fixture_colors)
+                                static_fade_ms = float(active_sl.transition_ms)
+                            elif not active_sl.use_global_analysis and active_sl.custom_analysis is not None:
+                                look = copy.deepcopy(active_sl.custom_analysis)
                     else:
-                        last_video_time = now
-                        video_accum = 0.0
+                        # Handle scrub/seek immediately
+                        if pending_seek is not None and self._analyzer.is_open:
+                            seeked = self._analyzer.seek(pending_seek)
+                            if seeked is not None:
+                                self._set_current_frame(seeked)
+                                new_frame_ready = True
+                            video_accum = 0.0
+                            last_video_time = now
 
-                self._force_reanalyze = False
-                current_bgr = self._current_bgr
-                analysis_params = (
-                    int(look.dominant_count),
-                    float(look.motion_weight),
-                    float(look.motion_sensitivity),
-                )
-                if analysis_params != self._last_analysis_params:
-                    force_reanalyze = True
+                        # Advance playback frame clock when playing
+                        if playing and self._analyzer.is_open:
+                            frame_period = 1.0 / max(1.0, self._analyzer.fps * speed)
+                            video_accum += min(0.25, now - last_video_time)
+                            last_video_time = now
+                            steps = 0
+                            while video_accum >= frame_period and steps < 3:
+                                ok, frame, looped = self._analyzer.read_frame(loop=loop_video)
+                                video_accum -= frame_period
+                                steps += 1
+                                if looped:
+                                    self._looped_event += 1
+                                if ok and frame is not None:
+                                    self._set_current_frame(frame)
+                                    new_frame_ready = True
+                                elif not loop_video:
+                                    self._playing = False
+                                    video_accum = 0.0
+                                    break
+                        else:
+                            last_video_time = now
+                            video_accum = 0.0
 
-                if current_bgr is not None and (new_frame_ready or force_reanalyze):
-                    analysis_dt = now - self._last_analysis_time
-                    self._last_analysis_time = now
-                    self._last_analysis = self._analyzer.analyze_frame(
-                        current_bgr,
-                        zones=zones,
-                        dominant_count=look.dominant_count,
-                        motion_weight=look.motion_weight,
-                        motion_sensitivity=look.motion_sensitivity,
-                        # A static look has no flicker to smooth, and easing would
-                        # stall once unchanged frames stop being analyzed.
-                        color_stability=0.0 if static_colors is not None else look.color_stability,
-                        dt_s=analysis_dt,
+                    self._force_reanalyze = False
+                    current_bgr = self._current_bgr
+                    analysis_params = (
+                        int(look.dominant_count),
+                        float(look.motion_weight),
+                        float(look.motion_sensitivity),
                     )
-                    self._last_analysis_params = analysis_params
-                    ana_fps_counter += 1
+                    if analysis_params != self._last_analysis_params:
+                        force_reanalyze = True
 
-                analysis = self._last_analysis
+                    if current_bgr is not None and (new_frame_ready or force_reanalyze):
+                        try:
+                            analysis_dt = now - self._last_analysis_time
+                            self._last_analysis_time = now
+                            self._last_analysis = self._analyzer.analyze_frame(
+                                current_bgr,
+                                zones=zones,
+                                dominant_count=look.dominant_count,
+                                motion_weight=look.motion_weight,
+                                motion_sensitivity=look.motion_sensitivity,
+                                # A static look has no flicker to smooth, and easing would
+                                # stall once unchanged frames stop being analyzed.
+                                color_stability=0.0 if static_colors is not None else look.color_stability,
+                                dt_s=analysis_dt,
+                            )
+                            self._last_analysis_params = analysis_params
+                            ana_fps_counter += 1
+                        except Exception as exc:
+                            self._report_error("Frame analysis", exc)
 
-            # Compute smoothed DMX values outside the lock so UI never stalls.
-            dmx_buf, swatches = self._mapper.map_frame(
-                analysis=analysis,
-                fixtures=fixtures,
-                look=look,
-                dt_s=dt,
-                universe=output_cfg.universe,
-                manual_overrides=overrides,
-                blackout=blackout,
-                grand_master=grand_master,
-                static_colors=static_colors,
-                static_fade_ms=static_fade_ms,
-            )
-            dmx_bytes = bytes(dmx_buf)
+                    analysis = self._last_analysis
 
-            # Transmit to active backend safely.
-            # Only _io_lock is held here, so the UI isn't blocked while sending.
-            send_error = ""
-            with self._io_lock:
-                backend = self._backend
-                if backend.connected:
-                    ok, err = backend.send_frame(dmx_bytes)
-                    if not ok:
-                        send_error = err
+                # Compute smoothed DMX values outside the lock so UI never stalls.
+                try:
+                    dmx_buf, swatches = self._mapper.map_frame(
+                        analysis=analysis,
+                        fixtures=fixtures,
+                        look=look,
+                        dt_s=dt,
+                        universe=output_cfg.universe,
+                        manual_overrides=overrides,
+                        blackout=blackout,
+                        grand_master=grand_master,
+                        static_colors=static_colors,
+                        static_fade_ms=static_fade_ms,
+                    )
+                    dmx_bytes = bytes(dmx_buf)
+                    self._last_good_dmx, self._last_good_swatches = dmx_bytes, swatches
+                except Exception as exc:
+                    self._report_error("Color mapping", exc)  # hold the last good look
+                    dmx_bytes = bytes(512) if blackout else self._last_good_dmx
+                    swatches = self._last_good_swatches
 
-            with self._lock:
-                # Ignore errors from a backend that has since been replaced.
-                if send_error and backend is self._backend:
-                    self._output_error = send_error
-                out_fps_counter += 1
+                self._try_reconnect(now)
 
-                if now - fps_window_start >= 0.5:
-                    elapsed = now - fps_window_start
-                    measured_out_fps = out_fps_counter / elapsed
-                    measured_ana_fps = ana_fps_counter / elapsed
-                    out_fps_counter = 0
-                    ana_fps_counter = 0
-                    fps_window_start = now
+                # Transmit to active backend safely.
+                # Only _io_lock is held here, so the UI isn't blocked while sending.
+                send_error = ""
+                with self._io_lock:
+                    backend = self._backend
+                    if backend.connected:
+                        try:
+                            ok, err = backend.send_frame(dmx_bytes)
+                        except Exception as exc:
+                            ok, err = False, str(exc)
+                            if backend.backend_id in USB_BACKENDS:
+                                backend.disconnect()
+                        if not ok:
+                            send_error = err
 
-                self._publish_snapshot(dmx_bytes, swatches, measured_ana_fps, measured_out_fps)
+                with self._lock:
+                    # Ignore errors from a backend that has since been replaced.
+                    if send_error and backend is self._backend:
+                        self._output_error = send_error
+                        self._next_reconnect = now + RECONNECT_EVERY_S
+                    if self._engine_error and now >= self._engine_error_until:
+                        self._engine_error = ""
+                    out_fps_counter += 1
 
-            target_period = 1.0 / max(5.0, min(44.0, float(output_cfg.refresh_hz)))
-            work_time = time.monotonic() - now
-            sleep_time = target_period - work_time
-            if sleep_time > 0.001:
-                self._stop_event.wait(timeout=sleep_time)
+                    if now - fps_window_start >= 0.5:
+                        elapsed = now - fps_window_start
+                        measured_out_fps = out_fps_counter / elapsed
+                        measured_ana_fps = ana_fps_counter / elapsed
+                        out_fps_counter = 0
+                        ana_fps_counter = 0
+                        fps_window_start = now
+
+                    self._publish_snapshot(dmx_bytes, swatches, measured_ana_fps, measured_out_fps)
+
+                target_period = 1.0 / max(5.0, min(44.0, float(output_cfg.refresh_hz)))
+                work_time = time.monotonic() - now
+                sleep_time = target_period - work_time
+                if sleep_time > 0.001:
+                    self._stop_event.wait(timeout=sleep_time)
+            except Exception as exc:
+                # Never let the thread die: the lights would freeze with no warning.
+                self._report_error("Lighting loop", exc)
+                self._stop_event.wait(timeout=0.1)

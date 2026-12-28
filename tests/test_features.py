@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QLineEdit, QScrollArea, QWidget
 
 from lumen_dmx.dmx_mapper import DMXMapper
@@ -684,6 +685,44 @@ def test_delete_and_fixture_patch_can_be_undone(window: MainWindow) -> None:
     assert window.fixtures_tab.current_fixtures()[0].address == old_address
 
 
+def test_redo_with_ctrl_shift_z(window: MainWindow) -> None:
+    def ids() -> list[str]:
+        return [s.id for s in window.slides_tab.current_slides()]
+
+    def press(key: Qt.Key, mods: Qt.KeyboardModifier) -> None:
+        QTest.keyClick(window, key, mods)
+        QApplication.processEvents()
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)  # shortcuts only fire in the active window
+    window.switch_page(0)
+    window.setFocus()
+    start = ids()
+    for _ in range(2):
+        window.slides_tab._on_card_clicked(1)
+        window.slides_tab._btn_del.click()
+        window._flush_pending_save()
+    end = ids()
+
+    press(Qt.Key.Key_Z, ctrl)
+    press(Qt.Key.Key_Z, ctrl)
+    assert ids() == start
+    press(Qt.Key.Key_Z, ctrl | shift)
+    press(Qt.Key.Key_Z, ctrl | shift)
+    assert ids() == end == [s.id for s in window._engine._slides]
+
+    # a new edit after undoing discards what could be redone
+    press(Qt.Key.Key_Z, ctrl)
+    window.slides_tab._btn_del.click()
+    edited = ids()
+    press(Qt.Key.Key_Z, ctrl | shift)
+    assert ids() == edited
+    window.hide()
+
+
 def test_reorder_keeps_the_same_slide_live(window: MainWindow) -> None:
     ids = [s.id for s in window.slides_tab.current_slides()]
     window._fire_slide(0)
@@ -804,3 +843,79 @@ def test_show_screen_scales_with_the_window(window: MainWindow) -> None:
     assert all(big > little for little, big in zip(small, large))
     assert sizes(1210, 756) == small  # and they shrink again
     window.hide()
+
+
+# ---------------------------------------------------------------------------
+# Live-show reliability: USB auto-reconnect and a lighting loop that survives
+# ---------------------------------------------------------------------------
+
+def _wait_for(condition, seconds: float = 4.0) -> None:
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.02)
+
+
+class _FlakyUSB(MockDMXBackend):
+    backend_id = "udmx"
+    plugged = True
+
+    def connect(self) -> tuple[bool, str]:
+        self.connected = self.plugged
+        return self.connected, "" if self.plugged else "adapter not found"
+
+    def send_frame(self, dmx_data) -> tuple[bool, str]:
+        if not self.plugged:
+            self.connected = False
+            return False, "adapter pulled out"
+        return True, ""
+
+
+def test_usb_adapter_reconnects_after_being_unplugged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lumen_dmx.engine.create_backend", lambda settings: _FlakyUSB())
+    monkeypatch.setattr("lumen_dmx.engine.RECONNECT_EVERY_S", 0.1)
+    engine = LightingEngine(default_project())
+    engine.start()
+    try:
+        _wait_for(lambda: engine.get_snapshot().backend_connected)
+        monkeypatch.setattr(_FlakyUSB, "plugged", False)
+        _wait_for(lambda: engine.get_snapshot().reconnecting)
+        assert engine.get_snapshot().error_message
+
+        monkeypatch.setattr(_FlakyUSB, "plugged", True)
+        _wait_for(lambda: engine.get_snapshot().backend_connected)
+        _wait_for(lambda: not engine.get_snapshot().error_message)
+
+        engine.disconnect_output()  # on purpose, so it must stay off
+        time.sleep(0.4)
+        snap = engine.get_snapshot()
+        assert not snap.backend_connected and not snap.reconnecting
+    finally:
+        engine.stop()
+
+
+def test_lighting_loop_survives_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lumen_dmx.engine.ERROR_SHOWN_FOR_S", 0.2)
+    engine = LightingEngine(default_project())
+    engine.start()
+
+    def fail(*args, **kwargs):
+        raise ValueError("bad data")
+
+    try:
+        _wait_for(lambda: any(engine.get_snapshot().dmx_frame))
+        for target, name in ((engine._mapper, "map_frame"), (engine._analyzer, "analyze_frame"),
+                             (engine, "_step_slides_locked")):
+            with monkeypatch.context() as patch:
+                patch.setattr(target, name, fail)
+                _wait_for(lambda: "bad data" in engine._engine_error)
+                assert engine._thread.is_alive()
+                if name == "map_frame":
+                    # holds the last look, and Blackout still works
+                    assert any(engine.get_snapshot().dmx_frame)
+                    engine.set_blackout(True)
+                    _wait_for(lambda: not any(engine.get_snapshot().dmx_frame))
+                    engine.set_blackout(False)
+            _wait_for(lambda: not engine.get_snapshot().engine_error)
+    finally:
+        engine.stop()

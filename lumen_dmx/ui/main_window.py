@@ -294,7 +294,7 @@ class MainWindow(QMainWindow):
         self._btn_lock.setCheckable(True)
         self._btn_lock.setToolTip("Stay on the Show screen so nothing can be edited by accident")
         self._btn_undo = QPushButton("Undo")
-        self._btn_undo.setToolTip("Undo the last edit (Ctrl+Z / Cmd+Z)")
+        self._btn_undo.setToolTip("Undo the last edit (Ctrl+Z / Cmd+Z). Redo with Ctrl+Shift+Z / Cmd+Shift+Z")
         self._btn_load_slides = QPushButton("Load Slides...")
         self._btn_save_slides = QPushButton("Save Slides...")
         for button in (self._btn_lock, self._btn_undo, self._btn_load_slides, self._btn_save_slides):
@@ -595,9 +595,17 @@ class MainWindow(QMainWindow):
         if self._btn_lock.isChecked():
             return
         self._flush_pending_save()  # include an edit that hasn't been recorded yet
-        state = self._history.undo()
+        self._restore(self._history.undo(), "Undone.", "Nothing to undo.")
+
+    def redo(self) -> None:
+        if self._btn_lock.isChecked():
+            return
+        self._flush_pending_save()  # a pending new edit cancels the redo
+        self._restore(self._history.redo(), "Redone.", "Nothing to redo.")
+
+    def _restore(self, state: dict | None, done: str, empty: str) -> None:
         if state is None:
-            self.statusBar().showMessage("Nothing to undo.")
+            self.statusBar().showMessage(empty)
             return
         data = self._project.to_dict()
         data.update(state)
@@ -625,10 +633,13 @@ class MainWindow(QMainWindow):
         self._sync_analyzer_scope()
         self._mark_show_stale()
         self._persist_state()
-        self.statusBar().showMessage("Undone.")
+        self.statusBar().showMessage(done)
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self).activated.connect(self.undo)
+        redo = QShortcut(self)
+        redo.setKeys([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])  # Cmd on macOS
+        redo.activated.connect(self.redo)
         QShortcut(QKeySequence(Qt.Key.Key_M), self).activated.connect(
             lambda: None if self._is_typing() else self.control_bar.btn_override.toggle()
         )
@@ -1150,7 +1161,11 @@ class MainWindow(QMainWindow):
             self.override_panel.update_levels(snap.dmx_frame)
 
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
-        if snap.blackout:
+        if snap.engine_error:
+            pill_text, pill_state = "LIGHTING ERROR", "error"
+        elif snap.reconnecting:
+            pill_text, pill_state = "RECONNECTING…", "error"
+        elif snap.blackout:
             pill_text, pill_state = "BLACKOUT", "error"
         elif snap.backend_connected and snap.backend_id == "mock":
             pill_text, pill_state = "TEST MODE · NO LIGHTS", "warn"
@@ -1164,6 +1179,8 @@ class MainWindow(QMainWindow):
         if self._status_pill.text() != pill_text:
             self._status_pill.setText(pill_text)
         self._set_pill_state(pill_state)
+        if self._status_pill.toolTip() != (snap.engine_error or snap.error_message):
+            self._status_pill.setToolTip(snap.engine_error or snap.error_message)
 
         fps_text = f"Output {snap.output_fps:4.1f} Hz"
         if self._top_fps.text() != fps_text:
