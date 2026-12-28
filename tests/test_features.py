@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QLineEdit, QScrollArea, QWidget
 
 from lumen_dmx.dmx_mapper import DMXMapper
@@ -682,6 +683,44 @@ def test_delete_and_fixture_patch_can_be_undone(window: MainWindow) -> None:
     window._flush_pending_save()
     window.undo()
     assert window.fixtures_tab.current_fixtures()[0].address == old_address
+
+
+def test_redo_with_ctrl_shift_z(window: MainWindow) -> None:
+    def ids() -> list[str]:
+        return [s.id for s in window.slides_tab.current_slides()]
+
+    def press(key: Qt.Key, mods: Qt.KeyboardModifier) -> None:
+        QTest.keyClick(window, key, mods)
+        QApplication.processEvents()
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)  # shortcuts only fire in the active window
+    window.switch_page(0)
+    window.setFocus()
+    start = ids()
+    for _ in range(2):
+        window.slides_tab._on_card_clicked(1)
+        window.slides_tab._btn_del.click()
+        window._flush_pending_save()
+    end = ids()
+
+    press(Qt.Key.Key_Z, ctrl)
+    press(Qt.Key.Key_Z, ctrl)
+    assert ids() == start
+    press(Qt.Key.Key_Z, ctrl | shift)
+    press(Qt.Key.Key_Z, ctrl | shift)
+    assert ids() == end == [s.id for s in window._engine._slides]
+
+    # a new edit after undoing discards what could be redone
+    press(Qt.Key.Key_Z, ctrl)
+    window.slides_tab._btn_del.click()
+    edited = ids()
+    press(Qt.Key.Key_Z, ctrl | shift)
+    assert ids() == edited
+    window.hide()
 
 
 def test_reorder_keeps_the_same_slide_live(window: MainWindow) -> None:

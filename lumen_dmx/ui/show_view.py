@@ -158,6 +158,7 @@ class ShowView(QWidget):
         while self._grid.count():
             widget = self._grid.takeAt(0).widget()
             if widget is not None:
+                widget.hide()  # or a pending show makes it a stray window
                 widget.setParent(None)
                 widget.deleteLater()
         self.cards = []

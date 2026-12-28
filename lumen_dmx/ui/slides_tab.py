@@ -770,6 +770,7 @@ class SlidesTab(QWidget):
             item = self._grid.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()  # or a pending show makes it a stray window
                 w.setParent(None)
                 w.deleteLater()
         self._cards.clear()
@@ -815,6 +816,7 @@ class SlidesTab(QWidget):
         old = self._cards[index]
         row, col, _, _ = self._grid.getItemPosition(self._grid.indexOf(old))
         self._grid.removeWidget(old)
+        old.hide()  # or a pending show makes it a stray window
         old.setParent(None)
         old.deleteLater()
         self._cards[index] = self._make_card(index)
@@ -871,6 +873,7 @@ class SlidesTab(QWidget):
         while layout.count():
             widget = layout.takeAt(0).widget()
             if widget is not None:
+                widget.hide()  # or a pending show makes it a stray window
                 widget.setParent(None)
                 widget.deleteLater()
         self._color_buttons.clear()
