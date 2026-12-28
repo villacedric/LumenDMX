@@ -336,14 +336,14 @@ class VideoTab(QWidget):
 
         # Dominant Palette Bar
         pal_lbl = QLabel("EXTRACTED DOMINANT PALETTE")
-        pal_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        pal_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px;")
         self.palette_bar = DominantPaletteBar()
         left.addWidget(pal_lbl)
         left.addWidget(self.palette_bar)
 
         # Real-time Fixture Swatch Monitor
         sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
-        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px;")
         self.swatch_monitor = FixtureSwatchMonitor()
         left.addWidget(sw_lbl)
         left.addWidget(self.swatch_monitor)
@@ -365,7 +365,7 @@ class VideoTab(QWidget):
         sel_hdr = QHBoxLayout()
         sel_hdr.setSpacing(6)
         sel_lbl = QLabel("INSPECTOR")
-        sel_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        sel_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px; background: transparent;")
         self._analysis_scope_badge = QLabel("GLOBAL")
         self._analysis_scope_badge.setStyleSheet(
             "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "

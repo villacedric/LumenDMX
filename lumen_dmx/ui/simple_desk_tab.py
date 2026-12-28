@@ -183,9 +183,6 @@ class SimpleDeskTab(QWidget):
         # Fader Bank Card
         bank_frame = QFrame()
         bank_frame.setObjectName("DeskBank")
-        bank_frame.setStyleSheet(
-            "QFrame#DeskBank { background-color: #181818; border: 1px solid #262626; border-radius: 8px; }"
-        )
         bank_lay = QHBoxLayout(bank_frame)
         bank_lay.setContentsMargins(8, 10, 8, 10)
         bank_lay.setSpacing(4)
@@ -204,7 +201,7 @@ class SimpleDeskTab(QWidget):
             "to hand control back to the video engine."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748b; font-size: 13px;")
+        hint.setStyleSheet("color: #a0a0ae; font-size: 13px;")
         layout.addWidget(hint)
 
         self._refresh_bank()

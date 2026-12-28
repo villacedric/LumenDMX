@@ -49,7 +49,7 @@ class ShowView(QWidget):
             title.setFixedWidth(288)
             image.setFixedSize(288, 162)
             image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            image.setStyleSheet("background: #181818; border: 1px solid #282828; border-radius: 8px;")
+            image.setObjectName("PreviewFrame")
             side.addWidget(title)
             side.addWidget(image)
         side.addStretch(1)
@@ -59,6 +59,9 @@ class ShowView(QWidget):
         self.swatch_monitor = FixtureSwatchMonitor()
         self.swatch_monitor.setFixedHeight(110)
         root.addWidget(self.swatch_monitor)
+        self._rebuild()
+
+    def refresh_theme(self) -> None:
         self._rebuild()
 
     def set_compact(self, compact: bool) -> None:

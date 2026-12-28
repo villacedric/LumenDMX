@@ -220,7 +220,7 @@ class FixturesTab(QWidget):
             "converted automatically to 1-indexed DMX addresses."
         )
         footer.setWordWrap(True)
-        footer.setStyleSheet("color: #64748b; font-size: 13px;")
+        footer.setStyleSheet("color: #a0a0ae; font-size: 13px;")
         layout.addWidget(footer)
 
         self._refresh_table()

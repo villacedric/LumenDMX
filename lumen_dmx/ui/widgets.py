@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..dmx_mapper import FixtureOutputState
 from ..models import Zone
+from .theme import surface
 
 
 class VideoZoneCanvas(QWidget):
@@ -142,7 +143,7 @@ class VideoZoneCanvas(QWidget):
         if self._qimage is not None and not self._qimage.isNull():
             painter.drawImage(vrect, self._qimage)
         else:
-            painter.fillRect(vrect, QColor("#181818"))
+            painter.fillRect(vrect, surface("#181818"))
             painter.setPen(QPen(QColor("#1db954"), 1.5, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(vrect.adjusted(10, 10, -10, -10), 12, 12)
             painter.setPen(QColor("#ffffff"))
@@ -420,8 +421,8 @@ class DominantPaletteBar(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = self.rect().adjusted(0, 0, -1, -1)
-        painter.setBrush(QColor("#181818"))
-        painter.setPen(QColor("#282828"))
+        painter.setBrush(surface("#181818"))
+        painter.setPen(surface("#282828"))
         painter.drawRoundedRect(rect, 6, 6)
 
         if not self._colors:
@@ -479,8 +480,8 @@ class FixtureSwatchMonitor(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor("#181818"))
-        painter.setPen(QColor("#262626"))
+        painter.setBrush(surface("#181818"))
+        painter.setPen(surface("#262626"))
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
 
         if not self._swatches:
@@ -508,8 +509,8 @@ class FixtureSwatchMonitor(QWidget):
             if cx + card_w > self.width() - 4:
                 break
             card = QRectF(cx, pad, card_w, card_h)
-            painter.setBrush(QColor("#202020"))
-            painter.setPen(QColor("#2d2d2d"))
+            painter.setBrush(surface("#202020"))
+            painter.setPen(surface("#2d2d2d"))
             painter.drawRoundedRect(card, 7, 7)
 
             lamp_rect = QRectF(cx + 8, pad + 7, card_w - 16, card_h - 40)
@@ -576,7 +577,7 @@ class DMXUniverseGrid(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#121212"))
+        painter.fillRect(self.rect(), surface("#121212"))
         w = float(self.width())
         h = float(self.height())
         cell_w = w / self.COLS

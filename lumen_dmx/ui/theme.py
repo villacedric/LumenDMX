@@ -1,4 +1,57 @@
-"""Minimalist Spotify-inspired dark desktop stylesheet for LumenDMX."""
+"""Stylesheets for LumenDMX: the default dark console and an optional glass look.
+
+The glass look imitates translucent panels over a fixed colour glow. There is no
+live blur, so it costs little while the show is running.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor, QPainter, QRadialGradient
+
+_glass = False
+
+
+def is_glass() -> bool:
+    return _glass
+
+
+def set_glass(on: bool) -> None:
+    global _glass
+    _glass = bool(on)
+
+
+# Painted widgets ask for their surface colour here so they follow the theme.
+_GLASS_SURFACES = {
+    "#121212": (0, 0, 0, 70),
+    "#181818": (255, 255, 255, 22),
+    "#202020": (255, 255, 255, 28),
+    "#262626": (255, 255, 255, 45),
+    "#282828": (255, 255, 255, 45),
+    "#2d2d2d": (255, 255, 255, 55),
+}
+
+
+def surface(dark_hex: str) -> QColor:
+    if _glass and dark_hex in _GLASS_SURFACES:
+        return QColor(*_GLASS_SURFACES[dark_hex])
+    return QColor(dark_hex)
+
+
+def paint_backdrop(painter: QPainter, width: int, height: int) -> None:
+    """The soft colour glow that the glass panels sit on."""
+    painter.fillRect(0, 0, width, height, QColor("#0b0b16"))
+    for x, y, radius, color in (
+        (0.12, 0.15, 0.55, (79, 70, 229, 140)),
+        (0.88, 0.08, 0.50, (2, 132, 199, 115)),
+        (0.72, 0.95, 0.55, (147, 51, 234, 100)),
+        (0.15, 1.00, 0.45, (13, 148, 136, 80)),
+    ):
+        glow = QRadialGradient(QPointF(width * x, height * y), width * radius)
+        glow.setColorAt(0.0, QColor(*color))
+        glow.setColorAt(1.0, QColor(color[0], color[1], color[2], 0))
+        painter.fillRect(0, 0, width, height, glow)
+
 
 DARK_CONSOLE_QSS = """
 QLabel#StatusPill[state="warn"] { color: #fbbf24; border: 2px solid #f59e0b; font-weight: 800; }
@@ -504,4 +557,72 @@ QStatusBar {
     color: #b3b3b3;
     font-size: 13px;
 }
+
+QFrame#Section { background: #181818; border: 1px solid #282828; border-radius: 8px; }
+QFrame#DeskBank { background-color: #181818; border: 1px solid #262626; border-radius: 8px; }
+QScrollArea#SlideGrid { background: #121212; border: 1px solid #242424; border-radius: 8px; }
+QWidget#SlideGridBody { background: #121212; }
+QLabel#PreviewFrame { background: #181818; border: 1px solid #282828; border-radius: 8px; color: #727272; }
 """
+
+_GLASS_RULES = """
+QWidget { background-color: transparent; }
+QMainWindow, QDialog { background-color: #17162a; }
+QStatusBar { background-color: #0b0b16; border-top: 1px solid rgba(255,255,255,35); }
+QToolTip, QMenu, QComboBox QAbstractItemView, QComboBoxPrivateContainer {
+    background-color: #201f38; border: 1px solid rgba(255,255,255,60);
+}
+
+QFrame#ConsoleBar {
+    background-color: rgba(255,255,255,26); border: 1px solid rgba(255,255,255,55); border-radius: 24px;
+}
+QFrame#InspectorCard, QFrame#Section, QFrame#DeskBank, QGroupBox {
+    background-color: rgba(255,255,255,20); border: 1px solid rgba(255,255,255,48); border-radius: 18px;
+}
+QGroupBox::title { background-color: transparent; color: #e5e5f0; }
+QScrollArea#SlideGrid { background: rgba(0,0,0,45); border: 1px solid rgba(255,255,255,40); border-radius: 18px; }
+QWidget#SlideGridBody { background: transparent; }
+QLabel#PreviewFrame {
+    background: rgba(255,255,255,18); border: 1px solid rgba(255,255,255,48); border-radius: 16px; color: #c8c8d8;
+}
+
+QPushButton {
+    background-color: rgba(255,255,255,28); border: 1px solid rgba(255,255,255,55); border-radius: 13px;
+}
+QPushButton:hover { background-color: rgba(255,255,255,48); border-color: rgba(255,255,255,90); }
+QPushButton:pressed { background-color: rgba(255,255,255,18); }
+QPushButton:disabled { color: #8a8aa0; background-color: rgba(255,255,255,10); border-color: rgba(255,255,255,25); }
+QPushButton:checked { background-color: rgba(255,255,255,235); border-color: #ffffff; color: #0b0b16; }
+QPushButton#PrimaryBtn { background-color: rgba(255,255,255,235); color: #0b0b16; border-radius: 13px; }
+QPushButton#PrimaryBtn:hover { background-color: #ffffff; }
+QPushButton#PillBtn { background-color: rgba(255,255,255,28); border: 1px solid rgba(255,255,255,55); }
+QPushButton#PillBtn:checked { background-color: #ffffff; color: #0b0b16; }
+QPushButton#BlackoutBtn { background-color: rgba(190,18,60,215); border: 1.5px solid #ff9aaa; color: #ffffff; }
+QPushButton#BlackoutBtn:hover { background-color: rgba(225,29,72,235); }
+QPushButton#BlackoutBtn:checked { background-color: #ff1f3d; border: 3px solid #ffffff; color: #ffffff; }
+QPushButton#OverrideBtn { background-color: rgba(255,255,255,28); border: 1px solid rgba(255,255,255,55); color: #e5e5f0; }
+QPushButton#OverrideBtn:checked { background-color: #fbbf24; border-color: #fbbf24; color: #1c1003; }
+
+QLabel#StatusPill { background-color: rgba(255,255,255,24); border-color: rgba(255,255,255,55); color: #e5e5f0; }
+QLabel#StatusPill[state="ok"] { background-color: rgba(29,185,84,70); border-color: #4ade80; color: #bbf7d0; }
+QLabel#StatusPill[state="warn"] { background-color: rgba(120,53,15,130); border-color: #fbbf24; color: #fde68a; }
+QLabel#StatusPill[state="error"] { background-color: rgba(190,18,60,110); border-color: #ff6b7a; color: #ffd5da; }
+QLabel#FpsBadge { background-color: rgba(255,255,255,18); border-color: rgba(255,255,255,40); color: #e5e5f0; }
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+    background-color: rgba(0,0,0,80); border: 1px solid rgba(255,255,255,55); border-radius: 10px;
+}
+QTableWidget {
+    background-color: rgba(0,0,0,60); alternate-background-color: rgba(255,255,255,14);
+    border: 1px solid rgba(255,255,255,40); gridline-color: rgba(255,255,255,30); border-radius: 16px;
+}
+QHeaderView::section { background-color: rgba(255,255,255,22); color: #e5e5f0; }
+QSlider::groove:horizontal { background: rgba(255,255,255,55); }
+QSlider::sub-page:horizontal { background: rgba(255,255,255,225); }
+QSlider::groove:vertical { background: rgba(0,0,0,110); }
+QSlider::add-page:vertical { background: rgba(255,255,255,225); }
+QProgressBar { background-color: rgba(255,255,255,40); }
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: rgba(255,255,255,70); }
+"""
+
+GLASS_QSS = DARK_CONSOLE_QSS + _GLASS_RULES

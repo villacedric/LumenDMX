@@ -40,6 +40,7 @@ from ..slides import (
     Slide,
     render_slide_thumbnail,
 )
+from .theme import is_glass
 from .widgets import FixtureSwatchMonitor
 
 
@@ -119,9 +120,16 @@ class _SlideCard(QFrame):
             border = "1px solid #282828"
             bg = "#181818"
 
+        radius = 8
+        if is_glass():
+            radius = 18
+            bg = "rgba(255,255,255,48)" if (is_live or is_selected) else "rgba(255,255,255,22)"
+            if not (is_live or is_selected):
+                border = "1px solid rgba(255,255,255,50)"
+
         self.setObjectName("SlideCard")
         self.setStyleSheet(
-            f"QFrame#SlideCard {{ background-color: {bg}; border: {border}; border-radius: 8px; }}"
+            f"QFrame#SlideCard {{ background-color: {bg}; border: {border}; border-radius: {radius}px; }}"
         )
 
         lay = QVBoxLayout(self)
@@ -132,7 +140,8 @@ class _SlideCard(QFrame):
         hdr = QFrame()
         hdr.setFixedHeight(20)
         hdr.setStyleSheet(
-            f"background-color: {group_hex}; border-top-left-radius: 6px; border-top-right-radius: 6px;"
+            f"background-color: {group_hex}; border-top-left-radius: {radius - 2}px; "
+            f"border-top-right-radius: {radius - 2}px;"
         )
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(8, 0, 6, 0)
@@ -172,7 +181,7 @@ class _SlideCard(QFrame):
         lbl_img.setPixmap(QPixmap.fromImage(qimg))
         lbl_img.setScaledContents(True)
         lbl_img.setFixedHeight(96)
-        lbl_img.setStyleSheet("margin: 0 6px; border-radius: 4px; background: #121212;")
+        lbl_img.setStyleSheet("margin: 0 6px; border-radius: 4px; background: transparent;")
         lay.addWidget(lbl_img)
 
         # Footer: title + hold time
@@ -252,7 +261,6 @@ class _CollapsibleSection(QFrame):
         super().__init__(parent)
         self.setObjectName("Section")
         self.setStyleSheet(
-            "QFrame#Section { background: #181818; border: 1px solid #282828; border-radius: 8px; }"
             "QToolButton#SectionHeader { background: transparent; color: #ffffff; border: 1px solid transparent; "
             "border-radius: 7px; padding: 9px 8px; font-size: 13px; font-weight: 700; }"
             "QToolButton#SectionHeader:hover { background: #222222; }"
@@ -404,9 +412,9 @@ class SlidesTab(QWidget):
         # Scrollable ProPresenter Slide Grid
         self._grid_scroll = QScrollArea()
         self._grid_scroll.setWidgetResizable(True)
-        self._grid_scroll.setStyleSheet("QScrollArea { background: #121212; border: 1px solid #242424; border-radius: 8px; }")
+        self._grid_scroll.setObjectName("SlideGrid")
         self._grid_container = QWidget()
-        self._grid_container.setStyleSheet("background: #121212;")
+        self._grid_container.setObjectName("SlideGridBody")
         self._grid = QGridLayout(self._grid_container)
         self._grid.setContentsMargins(12, 12, 12, 12)
         self._grid.setSpacing(12)
@@ -439,20 +447,18 @@ class SlidesTab(QWidget):
 
         prev_box = QVBoxLayout()
         prev_lbl = QLabel("LIVE SLIDE OUTPUT")
-        prev_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        prev_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px;")
         self._live_preview = QLabel("Awaiting slide...")
         self._live_preview.setFixedSize(224, 126)
         self._live_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._live_preview.setStyleSheet(
-            "background: #181818; border: 1px solid #282828; border-radius: 8px; color: #727272;"
-        )
+        self._live_preview.setObjectName("PreviewFrame")
         prev_box.addWidget(prev_lbl)
         prev_box.addWidget(self._live_preview)
         bot_row.addLayout(prev_box)
 
         sw_box = QVBoxLayout()
         sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
-        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px;")
         self.swatch_monitor = FixtureSwatchMonitor()
         self.swatch_monitor.setFixedHeight(126)
         sw_box.addWidget(sw_lbl)
@@ -468,7 +474,7 @@ class SlidesTab(QWidget):
         right_col.setSpacing(8)
 
         ed_hdr = QLabel("SLIDE EDITOR")
-        ed_hdr.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        ed_hdr.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px; background: transparent;")
         right_col.addWidget(ed_hdr)
 
         scroll = QScrollArea()
@@ -539,7 +545,7 @@ class SlidesTab(QWidget):
         cue_lay.addLayout(form)
         tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #727272; font-size: 12px; background: transparent;")
+        tip.setStyleSheet("color: #a0a0ae; font-size: 12px; background: transparent;")
         cue_lay.addWidget(tip)
 
         # Section: Zones & Per-Slide Analysis Routing
@@ -1106,6 +1112,9 @@ class SlidesTab(QWidget):
         self._rebuild_grid()
         self.slidesChanged.emit(self.current_slides())
         self.slideOrderChanged.emit(self._live_idx)
+
+    def refresh_theme(self) -> None:
+        self._rebuild_grid()
 
     def restore_slides(self, slides: list[Slide]) -> None:
         """Replace the deck (used by Undo) while keeping the selection."""
