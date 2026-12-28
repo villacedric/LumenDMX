@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QKeyEvent
-from PySide6.QtWidgets import QApplication, QGroupBox, QLineEdit, QScrollArea
+from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QLineEdit, QScrollArea, QWidget
 
 from lumen_dmx.dmx_mapper import DMXMapper
 from lumen_dmx.dmx_output import BACKEND_CHOICES, MockDMXBackend
@@ -762,3 +762,27 @@ def test_screens_do_not_scroll_at_laptop_size(window: MainWindow) -> None:
         window.switch_page(page)
         QApplication.processEvents()
         assert area.verticalScrollBar().maximum() == 0, page
+
+
+def test_glass_theme_has_no_green_accents(window: MainWindow) -> None:
+    def green() -> list[str]:
+        sheets = [window.styleSheet()] + [w.styleSheet() for w in window.findChildren(QWidget)]
+        return [s for s in sheets if theme.whiten(s) != s]
+
+    assert green()  # the dark theme keeps its green
+    window.chk_glass.setChecked(True)
+    assert not green()
+    assert theme.accent() == QColor("#ffffff")
+
+    # styles applied while the show is running stay white too
+    window.video_tab.set_analysis_scope(window._project.look, using_global=True)
+    assert not green()
+
+    window.chk_glass.setChecked(False)
+    assert green()
+    assert theme.accent() == QColor("#1db954")
+    assert [
+        box.text()
+        for box in window.findChildren(QCheckBox)
+        if not box.testAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
+    ] == []

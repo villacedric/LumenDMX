@@ -49,7 +49,7 @@ from .override_panel import OverridePanel
 from .show_view import ShowView
 from .simple_desk_tab import SimpleDeskTab
 from .slides_tab import SlidesTab
-from .theme import GLASS_QSS, is_glass, paint_backdrop, set_glass
+from .theme import GLASS_QSS, is_glass, paint_backdrop, retheme, set_glass, whiten
 from .video_tab import VideoTab
 
 
@@ -398,6 +398,10 @@ class MainWindow(QMainWindow):
         self.chk_glass = QCheckBox("Glass theme")
         status.addPermanentWidget(self.chk_glass)
         self.setStatusBar(status)
+        # macOS otherwise lays styled checkboxes out narrower than they are drawn,
+        # so one label runs into the next control.
+        for check in self.findChildren(QCheckBox):
+            check.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.chk_glass.setChecked(self._project.ui_theme == "glass")
         self._apply_theme(self.chk_glass.isChecked())
         self.chk_glass.toggled.connect(self._on_glass_toggled)
@@ -405,12 +409,14 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, glass: bool) -> None:
         set_glass(glass)
         self.setStyleSheet(GLASS_QSS if glass else "")
-        nav_qss = _TOP_NAV_QSS + (_GLASS_NAV_QSS if glass else "")
+        nav_qss = whiten(_TOP_NAV_QSS + _GLASS_NAV_QSS) if glass else _TOP_NAV_QSS
         self._top_nav.setStyleSheet(nav_qss)
         self._sub_nav.setStyleSheet(nav_qss)
         self.slides_tab.refresh_theme()
         self.show_view.refresh_theme()
         self.override_panel.refresh_theme()
+        self.fixtures_tab.refresh_theme()
+        retheme(self)
 
         # Glass floats the bars off the window edges and centres the mode switch.
         self._shell.setContentsMargins(*((18, 0, 18, 0) if glass else (0, 0, 0, 0)))

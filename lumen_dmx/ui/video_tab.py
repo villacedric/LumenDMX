@@ -36,6 +36,7 @@ from ..models import (
 )
 from .slides_tab import _CollapsibleSection
 from .widgets import DominantPaletteBar, FixtureSwatchMonitor, VideoZoneCanvas
+from .theme import set_style
 
 
 def _fmt_time(seconds: float) -> str:
@@ -128,7 +129,7 @@ class _LabeledSlider(QWidget):
 
         top.addStretch(1)
         self._val_lbl = QLabel(fmt.format(initial))
-        self._val_lbl.setStyleSheet(
+        set_style(self._val_lbl, 
             "color: #1ed760; font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace; "
             "font-size: 13px; font-weight: 600; background: transparent;"
         )
@@ -220,7 +221,7 @@ class VideoTab(QWidget):
         sb_lay.setSpacing(8)
 
         self._scope_dot = QLabel("●")
-        self._scope_dot.setStyleSheet("color: #1db954; font-size: 13px; background: transparent;")
+        set_style(self._scope_dot, "color: #1db954; font-size: 13px; background: transparent;")
         self._scope_lbl = QLabel("Editing: Global Zones (shared across slides & videos)")
         self._scope_lbl.setStyleSheet("color: #e5e5e5; font-weight: 600; font-size: 13px; background: transparent;")
 
@@ -367,7 +368,7 @@ class VideoTab(QWidget):
         sel_lbl = QLabel("INSPECTOR")
         sel_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #a0a0ae; letter-spacing: 0.9px; background: transparent;")
         self._analysis_scope_badge = QLabel("GLOBAL")
-        self._analysis_scope_badge.setStyleSheet(
+        set_style(self._analysis_scope_badge, 
             "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
             "border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
         )
@@ -813,7 +814,7 @@ class VideoTab(QWidget):
             ft_lbl = QLabel("Edge Softness")
             ft_lbl.setStyleSheet("color: #e5e5e5; font-size: 13px; background: transparent;")
             ft_val = QLabel(f"{int(round(zone.feather * 100))}%")
-            ft_val.setStyleSheet(
+            set_style(ft_val, 
                 "color: #1ed760; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; background: transparent;"
             )
             ft_top.addWidget(ft_lbl)
@@ -1081,7 +1082,7 @@ class VideoTab(QWidget):
         self._btn_scope_custom.setChecked(not using_global)
 
         if not in_slides_mode or using_global:
-            self._scope_dot.setStyleSheet("color: #1db954; font-size: 13px; background: transparent;")
+            set_style(self._scope_dot, "color: #1db954; font-size: 13px; background: transparent;")
             self._scope_lbl.setText("Editing: Global Zones (shared across slides & videos)")
         else:
             title = slide_title or "Active Slide"
@@ -1107,7 +1108,7 @@ class VideoTab(QWidget):
         if not in_slides_mode or using_global:
             self._an_scope_lbl.setText("Editing: Global Analysis (shared across slides & videos)")
             self._analysis_scope_badge.setText("GLOBAL")
-            self._analysis_scope_badge.setStyleSheet(
+            set_style(self._analysis_scope_badge, 
                 "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
                 "border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
             )

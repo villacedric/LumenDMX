@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..dmx_mapper import FixtureOutputState
 from ..models import Zone
-from .theme import is_glass, surface
+from .theme import accent, is_glass, surface
 
 
 class VideoZoneCanvas(QWidget):
@@ -144,7 +144,7 @@ class VideoZoneCanvas(QWidget):
             painter.drawImage(vrect, self._qimage)
         else:
             painter.fillRect(vrect, surface("#181818"))
-            painter.setPen(QPen(QColor("#1db954"), 1.5, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(accent(), 1.5, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(vrect.adjusted(10, 10, -10, -10), 12, 12)
             painter.setPen(QColor("#ffffff"))
             f = QFont(self.font())
@@ -191,7 +191,7 @@ class VideoZoneCanvas(QWidget):
             fill.setAlpha(68 if selected else 32)
             painter.setBrush(fill)
 
-            border_color = QColor("#1db954") if selected else QColor(255, 255, 255, 175)
+            border_color = accent() if selected else QColor(255, 255, 255, 175)
             pen = QPen(
                 border_color,
                 2.4 if selected else 1.25,
@@ -207,7 +207,7 @@ class VideoZoneCanvas(QWidget):
             # Selected zone: subtle dashed bounding hint for circle resize handle
             if selected and zone.shape == "circle":
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(QColor(29, 185, 84, 90), 1.0, Qt.PenStyle.DotLine))
+                painter.setPen(QPen(accent(90), 1.0, Qt.PenStyle.DotLine))
                 painter.drawRect(zr)
 
             # Top label pill (centered at top for circles, top-left for rectangles)
@@ -605,6 +605,8 @@ class DMXUniverseGrid(QWidget):
             rect = QRectF(c * cell_w + 1, r * cell_h + 1, max(1.0, cell_w - 2), max(1.0, cell_h - 2))
             if val == 0:
                 color = QColor("#1d1d1d")
+            elif is_glass():
+                color = QColor(255, 255, 255, int(45 + 210 * val / 255.0))
             else:
                 t = val / 255.0
                 # Spotify emerald brightness ramp

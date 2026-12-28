@@ -35,6 +35,7 @@ from ..models import (
     make_id,
 )
 from ..qxw_importer import load_qxw_fixtures
+from .theme import is_glass
 
 
 class _FixtureDialog(QDialog):
@@ -247,6 +248,9 @@ class FixturesTab(QWidget):
         self._fixtures = list(fixtures)
         self._refresh_table()
 
+    def refresh_theme(self) -> None:
+        self._refresh_table()
+
     def current_fixtures(self) -> list[Fixture]:
         return list(self._fixtures)
 
@@ -255,7 +259,8 @@ class FixturesTab(QWidget):
         for row, fx in enumerate(self._fixtures):
             on_item = QTableWidgetItem("✓" if fx.enabled else "—")
             on_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            on_item.setForeground(Qt.GlobalColor.green if fx.enabled else Qt.GlobalColor.gray)
+            on_color = Qt.GlobalColor.white if is_glass() else Qt.GlobalColor.green
+            on_item.setForeground(on_color if fx.enabled else Qt.GlobalColor.gray)
 
             addr_text = f"{fx.address:03d}–{fx.end_address:03d} ({fx.channel_count}ch)"
             prof_text = f"{fx.profile} [{' '.join(fx.channels)}]"

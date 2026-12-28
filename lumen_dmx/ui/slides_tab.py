@@ -40,7 +40,7 @@ from ..slides import (
     Slide,
     render_slide_thumbnail,
 )
-from .theme import is_glass, rounded
+from .theme import is_glass, rounded, set_style
 from .widgets import FixtureSwatchMonitor
 
 
@@ -127,7 +127,7 @@ class _SlideCard(QFrame):
             bg = (f"qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 rgba(255,255,255,{top}), "
                   "stop:1 rgba(255,255,255,13))")
             if is_live:
-                border = "2px solid #4ade80"
+                border = "2px solid #ffffff"
             elif not is_selected:
                 border = "1px solid rgba(255,255,255,56)"
 
@@ -172,7 +172,7 @@ class _SlideCard(QFrame):
             hl.addWidget(ca_chip)
         if is_live:
             live_chip = QLabel("LIVE")
-            live_chip.setStyleSheet(
+            set_style(live_chip, 
                 "background: #000000; color: #1ed760; border-radius: 3px; padding: 0px 5px; "
                 "font-size: 10px; font-weight: 800;"
             )
@@ -240,7 +240,7 @@ class _SlideCard(QFrame):
             duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
             chips.append((duration, "#d8d8e8", "rgba(0,0,0,70)"))
         if is_live:
-            chips.append(("LIVE", "#052e16", "#4ade80"))
+            chips.append(("LIVE", "#0b0b16", "#ffffff"))
         for text, color, background in chips:
             chip = QLabel(text)
             chip.setFixedHeight(18)
@@ -312,7 +312,7 @@ class _CollapsibleSection(QFrame):
     def __init__(self, title: str, expanded: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Section")
-        self.setStyleSheet(
+        set_style(self, 
             "QToolButton#SectionHeader { background: transparent; color: #ffffff; border: 1px solid transparent; "
             "border-radius: 7px; padding: 9px 8px; font-size: 13px; font-weight: 700; }"
             "QToolButton#SectionHeader:hover { background: #222222; }"
@@ -437,6 +437,7 @@ class SlidesTab(QWidget):
         self._btn_right.clicked.connect(lambda: self._move_slide(1))
 
         bar.addWidget(self._chk_auto)
+        bar.addSpacing(10)
         bar.addWidget(self._chk_loop)
         bar.addStretch(1)
         bar.addWidget(self._btn_add)
@@ -478,7 +479,7 @@ class SlidesTab(QWidget):
         prog_row = QHBoxLayout()
         prog_row.setSpacing(8)
         self._seq_lbl = QLabel("Slide 1 / 6")
-        self._seq_lbl.setStyleSheet(
+        set_style(self._seq_lbl, 
             "font-family: 'JetBrains Mono', monospace; color: #1ed760; font-weight: 700;"
         )
         self._seq_prog = QProgressBar()
@@ -862,6 +863,7 @@ class SlidesTab(QWidget):
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
             check = QCheckBox(fx.name)
+            check.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             check.setMinimumWidth(120)
             button = _ColorButton("#000000")
             button.setAccessibleName(f"Color for {fx.name}")
