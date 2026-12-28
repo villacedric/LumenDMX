@@ -24,6 +24,7 @@ from ..dmx_output import BACKEND_CHOICES, list_serial_ports, list_udmx_devices
 from ..engine import EngineSnapshot
 from ..models import OutputSettings
 from .widgets import DMXUniverseGrid
+from .theme import set_style
 
 
 _MONO_VALUE_STYLE = (
@@ -505,7 +506,7 @@ class OutputTab(QWidget):
                 "err": "#ff6b7a",
                 "off": "#b3b3b3",
             }.get(state_key, "#b3b3b3")
-            self._diag_state.setStyleSheet(f"font-weight: 700; color: {color}; background: transparent;")
+            set_style(self._diag_state, f"font-weight: 700; color: {color}; background: transparent;")
 
         if text != self._last_diag_raw_text:
             self._last_diag_raw_text = text

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEvent, QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QImage, QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -40,7 +40,7 @@ from ..slides import (
     Slide,
     render_slide_thumbnail,
 )
-from .theme import is_glass, rounded
+from .theme import is_glass, rounded, set_style
 from .widgets import FixtureSwatchMonitor
 
 
@@ -127,7 +127,7 @@ class _SlideCard(QFrame):
             bg = (f"qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 rgba(255,255,255,{top}), "
                   "stop:1 rgba(255,255,255,13))")
             if is_live:
-                border = "2px solid #4ade80"
+                border = "2px solid #ffffff"
             elif not is_selected:
                 border = "1px solid rgba(255,255,255,56)"
 
@@ -172,7 +172,7 @@ class _SlideCard(QFrame):
             hl.addWidget(ca_chip)
         if is_live:
             live_chip = QLabel("LIVE")
-            live_chip.setStyleSheet(
+            set_style(live_chip, 
                 "background: #000000; color: #1ed760; border-radius: 3px; padding: 0px 5px; "
                 "font-size: 10px; font-weight: 800;"
             )
@@ -180,7 +180,7 @@ class _SlideCard(QFrame):
         lay.addWidget(hdr)
 
         # Thumbnail image
-        thumb_rgb = render_slide_thumbnail(slide, width=192, height=108)
+        thumb_rgb = render_slide_thumbnail(slide, width=384, height=216)
         h, w, ch = thumb_rgb.shape
         qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
         lbl_img = QLabel()
@@ -188,6 +188,7 @@ class _SlideCard(QFrame):
         lbl_img.setPixmap(QPixmap.fromImage(qimg))
         lbl_img.setScaledContents(True)
         lbl_img.setFixedHeight(96)
+        self.image = lbl_img
         lbl_img.setStyleSheet("margin: 0 6px; border-radius: 4px; background: transparent;")
         lay.addWidget(lbl_img)
 
@@ -206,17 +207,23 @@ class _SlideCard(QFrame):
         foot.addWidget(dur_lbl)
         lay.addLayout(foot)
 
+    def set_card_width(self, width: int) -> None:
+        """Scale the card and its picture together."""
+        self.setFixedWidth(width)
+        self.image.setFixedHeight(round((width - 16) * 0.54))
+
     def _build_glass_card(self, lay, index, slide, group_hex, is_live, draggable) -> None:
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
 
-        thumb_rgb = render_slide_thumbnail(slide, width=210, height=112)
+        thumb_rgb = render_slide_thumbnail(slide, width=420, height=224)  # sharp when enlarged
         h, w, ch = thumb_rgb.shape
         qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
         image = QLabel()
-        image.setPixmap(rounded(QPixmap.fromImage(qimg), 15))
+        image.setPixmap(rounded(QPixmap.fromImage(qimg), 30))
         image.setScaledContents(True)
         image.setFixedHeight(104)
+        self.image = image
         lay.addWidget(image)
 
         foot = QHBoxLayout()
@@ -227,28 +234,35 @@ class _SlideCard(QFrame):
         dot.setStyleSheet(f"background: {group_hex}; border-radius: 4px;")
         dot.setToolTip(slide.group)
         title = QLabel(f"{index + 1}. {slide.title}")
-        title.setMinimumWidth(40)
+        title.setMinimumWidth(20)
+        title.setToolTip(slide.title)
         title.setStyleSheet("font-weight: 600; font-size: 13px;")
         foot.addWidget(dot)
         foot.addWidget(title, stretch=1)
-        chips = []
-        if draggable:  # editing details, left off the Show screen
-            if not slide.use_global_zones:
-                chips.append(("ZONES", "#fde68a", "rgba(0,0,0,110)"))
-            if not slide.use_global_analysis:
-                chips.append(("LOOK", "#67e8f9", "rgba(0,0,0,110)"))
-            duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
-            chips.append((duration, "#d8d8e8", "rgba(0,0,0,70)"))
-        if is_live:
-            chips.append(("LIVE", "#052e16", "#4ade80"))
-        for text, color, background in chips:
-            chip = QLabel(text)
-            chip.setFixedHeight(18)
-            chip.setStyleSheet(
+        def chip(text: str, color: str, background: str) -> QLabel:
+            label = QLabel(text)
+            label.setFixedHeight(18)
+            label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            label.setStyleSheet(
                 f"color: {color}; background: {background}; border-radius: 9px; padding: 0 7px; "
                 "font-size: 11px; font-weight: 700;"
             )
-            foot.addWidget(chip)
+            return label
+
+        if draggable:  # Design cards; the Show screen leaves editing details off
+            # Custom-setting tags sit on the picture, so the title row has room.
+            tags = QHBoxLayout(image)
+            tags.setContentsMargins(6, 6, 6, 6)
+            tags.setSpacing(4)
+            tags.addStretch(1)
+            if not slide.use_global_zones:
+                tags.addWidget(chip("ZONES", "#fde68a", "rgba(0,0,0,190)"), alignment=Qt.AlignmentFlag.AlignTop)
+            if not slide.use_global_analysis:
+                tags.addWidget(chip("LOOK", "#67e8f9", "rgba(0,0,0,190)"), alignment=Qt.AlignmentFlag.AlignTop)
+            duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
+            foot.addWidget(chip(duration, "#d8d8e8", "rgba(0,0,0,70)"))
+        elif is_live:  # Design cards mark the live slide with the ring only
+            foot.addWidget(chip("LIVE", "#0b0b16", "#ffffff"))
         lay.addLayout(foot)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -312,7 +326,7 @@ class _CollapsibleSection(QFrame):
     def __init__(self, title: str, expanded: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Section")
-        self.setStyleSheet(
+        set_style(self, 
             "QToolButton#SectionHeader { background: transparent; color: #ffffff; border: 1px solid transparent; "
             "border-radius: 7px; padding: 9px 8px; font-size: 13px; font-weight: 700; }"
             "QToolButton#SectionHeader:hover { background: #222222; }"
@@ -437,6 +451,7 @@ class SlidesTab(QWidget):
         self._btn_right.clicked.connect(lambda: self._move_slide(1))
 
         bar.addWidget(self._chk_auto)
+        bar.addSpacing(10)
         bar.addWidget(self._chk_loop)
         bar.addStretch(1)
         bar.addWidget(self._btn_add)
@@ -467,6 +482,7 @@ class SlidesTab(QWidget):
         self._grid_scroll.setObjectName("SlideGrid")
         self._grid_container = QWidget()
         self._grid_container.setObjectName("SlideGridBody")
+        self._grid_scroll.viewport().installEventFilter(self)
         self._grid = QGridLayout(self._grid_container)
         self._grid.setContentsMargins(12, 12, 12, 12)
         self._grid.setSpacing(12)
@@ -478,7 +494,7 @@ class SlidesTab(QWidget):
         prog_row = QHBoxLayout()
         prog_row.setSpacing(8)
         self._seq_lbl = QLabel("Slide 1 / 6")
-        self._seq_lbl.setStyleSheet(
+        set_style(self._seq_lbl, 
             "font-family: 'JetBrains Mono', monospace; color: #1ed760; font-weight: 700;"
         )
         self._seq_prog = QProgressBar()
@@ -758,11 +774,28 @@ class SlidesTab(QWidget):
                 w.deleteLater()
         self._cards.clear()
 
-        cols = 3
+        cols, width = self._grid_shape()
         for idx in range(len(self._slides)):
             card = self._make_card(idx)
+            card.set_card_width(width)
             self._cards.append(card)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _grid_shape(self) -> tuple[int, int]:
+        """Columns and card width that fill the grid at its present size."""
+        room = self._grid_scroll.viewport().width() - 24
+        spacing = max(0, self._grid.horizontalSpacing())
+        cols = max(3, room // 290)
+        width = (room - spacing * (cols - 1)) // cols
+        return cols, max(168, min(360, width))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._grid_scroll.viewport() and event.type() == QEvent.Type.Resize and self._cards:
+            cols, width = self._grid_shape()
+            for idx, card in enumerate(self._cards):
+                card.set_card_width(width)
+                self._grid.addWidget(card, idx // cols, idx % cols)
+        return super().eventFilter(watched, event)
 
     def _make_card(self, index: int) -> _SlideCard:
         card = _SlideCard(
@@ -785,6 +818,7 @@ class SlidesTab(QWidget):
         old.setParent(None)
         old.deleteLater()
         self._cards[index] = self._make_card(index)
+        self._cards[index].set_card_width(self._grid_shape()[1])
         self._grid.addWidget(self._cards[index], row, col)
 
     def _on_card_clicked(self, index: int) -> None:
@@ -862,6 +896,7 @@ class SlidesTab(QWidget):
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
             check = QCheckBox(fx.name)
+            check.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             check.setMinimumWidth(120)
             button = _ColorButton("#000000")
             button.setAccessibleName(f"Color for {fx.name}")

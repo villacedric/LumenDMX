@@ -6,8 +6,11 @@ live blur, so it costs little while the show is running.
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QRadialGradient
+from PySide6.QtWidgets import QWidget
 
 _glass = False
 
@@ -36,6 +39,36 @@ def surface(dark_hex: str) -> QColor:
     if _glass and dark_hex in _GLASS_SURFACES:
         return QColor(*_GLASS_SURFACES[dark_hex])
     return QColor(dark_hex)
+
+
+_GREEN = re.compile(r"#(?:1db954|1ed760|4ade80)", re.IGNORECASE)
+_GREEN_RGBA = re.compile(r"rgba\(\s*29,\s*185,\s*84,")
+
+
+def whiten(qss: str) -> str:
+    """The same stylesheet with the green accents turned white."""
+    return _GREEN_RGBA.sub("rgba(255, 255, 255,", _GREEN.sub("#ffffff", qss))
+
+
+def accent(alpha: int = 255) -> QColor:
+    """Accent colour for painted widgets: green, or white in the glass theme."""
+    color = QColor("#ffffff" if _glass else "#1db954")
+    color.setAlpha(alpha)
+    return color
+
+
+def set_style(widget, qss: str) -> None:
+    """setStyleSheet for inline styles that use the accent, so they follow the theme."""
+    widget.setProperty("darkStyle", qss)
+    widget.setStyleSheet(whiten(qss) if _glass else qss)
+
+
+def retheme(root) -> None:
+    """Re-apply every style that was set through set_style."""
+    for widget in root.findChildren(QWidget):
+        qss = widget.property("darkStyle")
+        if qss:
+            widget.setStyleSheet(whiten(qss) if _glass else qss)
 
 
 def rounded(pixmap: QPixmap, radius: float) -> QPixmap:
@@ -628,7 +661,7 @@ QPushButton#OverrideBtn, QFrame#InspectorCard QPushButton#OverrideBtn {
 QPushButton#OverrideBtn:checked, QFrame#InspectorCard QPushButton#OverrideBtn:checked { background-color: #fbbf24; border-color: #fbbf24; color: #1c1003; }
 
 QLabel#StatusPill { background-color: rgba(255,255,255,24); border-color: rgba(255,255,255,55); color: #e5e5f0; }
-QLabel#StatusPill[state="ok"] { background-color: rgba(29,185,84,70); border-color: #4ade80; color: #bbf7d0; }
+QLabel#StatusPill[state="ok"] { background-color: rgba(255,255,255,60); border-color: #4ade80; color: #ffffff; }
 QLabel#StatusPill[state="warn"] { background-color: rgba(120,53,15,130); border-color: #fbbf24; color: #fde68a; }
 QLabel#StatusPill[state="error"] { background-color: rgba(190,18,60,110); border-color: #ff6b7a; color: #ffd5da; }
 QLabel#FpsBadge { background-color: rgba(255,255,255,18); border-color: rgba(255,255,255,40); color: #e5e5f0; }
@@ -654,4 +687,4 @@ QProgressBar { background-color: rgba(255,255,255,40); }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: rgba(255,255,255,70); }
 """
 
-GLASS_QSS = DARK_CONSOLE_QSS + _GLASS_RULES
+GLASS_QSS = whiten(DARK_CONSOLE_QSS + _GLASS_RULES)
