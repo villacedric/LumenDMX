@@ -133,6 +133,11 @@ pytest -v
 3. If ModemManager probes new serial ports and stalls Open DMX briefly, blacklist FTDI `0403:6001` or stop ModemManager.
 
 ### Windows
+A ready-made `LumenDMX-Windows-x86_64.exe` is attached to the GitHub release; no Python is needed. It is not code-signed, so if SmartScreen warns you, choose **More info → Run anyway**.
+
+For a **uDMX / Lixada** adapter (16C0:05DC), Windows also needs the WinUSB driver: run [Zadig](https://zadig.akeo.ie/), pick the uDMX device and install **WinUSB**.
+
+For **FTDI** adapters (Open DMX, DMX USB Pro):
 1. Install the official **FTDI VCP (Virtual COM Port)** driver from FTDI's website (not the Zadig WinUSB driver — `pyserial` needs a `COMx` virtual serial port).
 2. In **Device Manager → Ports (COM & LPT)**, note the assigned port (e.g., `COM3`).
 3. For **Open DMX USB**, open *Port Settings → Advanced* and set **Latency Timer** to `1 ms` for smoother fades.
