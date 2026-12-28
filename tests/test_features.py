@@ -707,3 +707,26 @@ def test_color_presets_apply_to_ticked_fixtures_and_persist(window: MainWindow, 
     window._flush_pending_save()
     saved = load_app_state(tmp_path / "state.json")[0]
     assert saved.color_presets == before + ["#abcdef"]
+
+
+def test_override_panel_shows_all_channels_in_pages_of_16(window: MainWindow) -> None:
+    window.control_bar.btn_override.setChecked(True)
+    panel = window.override_panel
+    patched = sorted(panel.strips)
+
+    panel.btn_all.click()
+    assert sorted(panel.strips) == list(range(1, 17))
+    panel.btn_next_page.click()
+    assert sorted(panel.strips) == list(range(17, 33))
+    assert "017" in panel.lbl_range.text() and "032" in panel.lbl_range.text()
+
+    panel.strips[20]._slider.setSliderPosition(128)  # unpatched channel
+    assert window._engine._manual_overrides["20"] == 128
+    panel.btn_prev_page.click()
+    panel.btn_next_page.click()
+    assert panel.strips[20]._slider.value() == 128  # still held after paging away
+
+    panel.spin_page.setValue(32)
+    assert max(panel.strips) == 512
+    panel.btn_all.click()
+    assert sorted(panel.strips) == patched
