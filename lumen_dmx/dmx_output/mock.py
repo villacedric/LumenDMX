@@ -9,7 +9,7 @@ class MockDMXBackend(DMXBackend):
     """In-memory sink that accepts 512-channel frames and records diagnostics."""
 
     backend_id = "mock"
-    display_name = "Mock / Dry-Run (No Hardware)"
+    display_name = "Test mode (no hardware)"
 
     def __init__(self) -> None:
         super().__init__()
@@ -34,5 +34,5 @@ class MockDMXBackend(DMXBackend):
     def status_summary(self) -> str:
         if self.connected:
             active = sum(1 for v in self.last_frame if v > 0)
-            return f"Dry-Run active ({active} ch > 0, {self.packets_sent} frames)"
+            return f"Test mode ({active} ch > 0, {self.packets_sent} frames)"
         return "Disconnected"

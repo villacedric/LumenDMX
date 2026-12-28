@@ -8,7 +8,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QButtonGroup,
     QFileDialog,
     QFrame,
@@ -19,6 +21,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -36,8 +40,12 @@ from ..models import (
     save_app_state,
 )
 from ..paths import app_data_dir, app_state_path, presets_dir, resource_path, slides_dir
+from .control_bar import ControlBar
 from .fixtures_tab import FixturesTab
+from .history import History
 from .output_tab import OutputTab
+from .override_panel import OverridePanel
+from .show_view import ShowView
 from .simple_desk_tab import SimpleDeskTab
 from .slides_tab import SlidesTab
 from .video_tab import VideoTab
@@ -121,13 +129,16 @@ class _OptionalAudioPlayer:
             pass
 
 
+# Page indices 0-4 are the working screens; SHOW_PAGE is the operator screen.
 NAV_LABELS: list[str] = [
-    "Slides && Deck",
-    "Analyzer && Zones",
+    "Slides",
+    "Zones && Color",
     "Fixtures / Patch",
     "Output / DMX",
     "Simple Desk",
 ]
+SHOW_PAGE = 5
+MODES: dict[str, tuple[int, ...]] = {"Show": (SHOW_PAGE,), "Design": (0, 1), "Setup": (2, 3, 4)}
 
 _TOP_NAV_QSS = """
 QFrame#TopNav { background: #000000; border: none; border-bottom: 1px solid #242424; }
@@ -135,7 +146,7 @@ QFrame#TopNav QLabel { background: transparent; }
 QFrame#TopNav QPushButton#TopNavBtn {
     background: transparent; color: #b3b3b3; border: none; border-radius: 0;
     border-top: 3px solid transparent; border-bottom: 3px solid transparent;
-    padding: 0 14px; font-size: 12px; font-weight: 600;
+    padding: 0 14px; font-size: 13px; font-weight: 600;
 }
 QFrame#TopNav QPushButton#TopNavBtn:hover { color: #ffffff; background: #141414; }
 QFrame#TopNav QPushButton#TopNavBtn:focus { background: #1f1f1f; }
@@ -175,11 +186,15 @@ class MainWindow(QMainWindow):
         self._audio = _OptionalAudioPlayer()
 
         self._engine = LightingEngine(self._project)
+        self._mode_page = {mode: pages[0] for mode, pages in MODES.items()}
+        self._show_stale = False
 
         self._build_ui()
         self._wire_signals()
         self._setup_shortcuts()
         self._sync_analyzer_scope()
+        self._history = History(self._collect_project())
+        self.switch_page(SHOW_PAGE)
 
         app = QApplication.instance()
         if app is not None:
@@ -222,27 +237,32 @@ class MainWindow(QMainWindow):
         row.addWidget(dot)
         row.addSpacing(20)
 
-        self._nav_group = QButtonGroup(self)
-        self._nav_group.setExclusive(True)
-        self._nav_buttons: list[QPushButton] = []
-        for idx, text in enumerate(NAV_LABELS):
-            btn = QPushButton(text)
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        self._mode_buttons: dict[str, QPushButton] = {}
+        for mode in MODES:
+            btn = QPushButton(mode)
             btn.setObjectName("TopNavBtn")
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFixedHeight(55)
-            btn.setChecked(idx == 0)
-            self._nav_group.addButton(btn, idx)
-            self._nav_buttons.append(btn)
+            btn.clicked.connect(lambda _=False, m=mode: self.switch_page(self._mode_page[m]))
+            self._mode_group.addButton(btn)
+            self._mode_buttons[mode] = btn
             row.addWidget(btn)
 
         row.addStretch(1)
 
+        self._btn_lock = QPushButton("Lock Show")
+        self._btn_lock.setCheckable(True)
+        self._btn_lock.setToolTip("Stay on the Show screen so nothing can be edited by accident")
+        self._btn_undo = QPushButton("Undo")
+        self._btn_undo.setToolTip("Undo the last edit (Ctrl+Z / Cmd+Z)")
         self._btn_load_slides = QPushButton("Load Slides...")
         self._btn_save_slides = QPushButton("Save Slides...")
-        row.addWidget(self._btn_load_slides)
-        row.addSpacing(6)
-        row.addWidget(self._btn_save_slides)
+        for button in (self._btn_lock, self._btn_undo, self._btn_load_slides, self._btn_save_slides):
+            row.addWidget(button)
+            row.addSpacing(6)
         return nav
 
     def _build_ui(self) -> None:
@@ -254,39 +274,25 @@ class MainWindow(QMainWindow):
         # ---- Top Navigation Bar ----
         shell.addWidget(self._build_top_nav())
 
-        # ---- Transport / Status Bar ----
-        bar = QFrame()
-        bar.setObjectName("ConsoleBar")
-        bl = QHBoxLayout(bar)
-        bl.setContentsMargins(18, 8, 18, 8)
-        bl.setSpacing(10)
-
-        self._btn_quick_play = QPushButton("Pause")
-        self._btn_quick_play.setObjectName("PrimaryBtn")
-        self._btn_quick_play.setMinimumWidth(84)
-
-        self._status_pill = QLabel("SLIDES · MOCK")
-        self._status_pill.setObjectName("StatusPill")
-        self._status_pill.setProperty("state", "ok")
-        self._status_pill.setMinimumWidth(118)
-        self._status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self._top_fps = QLabel("OUT -- Hz")
-        self._top_fps.setObjectName("FpsBadge")
-        self._top_fps.setMinimumWidth(98)
-        self._top_fps.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self._btn_blackout = QPushButton("BLACKOUT")
-        self._btn_blackout.setObjectName("BlackoutBtn")
-        self._btn_blackout.setCheckable(True)
-        self._btn_blackout.setToolTip("Instant global DMX zero override (Ctrl+B / Cmd+B)")
-
-        bl.addWidget(self._btn_quick_play)
-        bl.addStretch(1)
-        bl.addWidget(self._status_pill)
-        bl.addWidget(self._top_fps)
-        bl.addWidget(self._btn_blackout)
-        shell.addWidget(bar)
+        # ---- Second row: screens within the current mode ----
+        self._sub_nav = QFrame()
+        self._sub_nav.setObjectName("TopNav")
+        self._sub_nav.setStyleSheet(_TOP_NAV_QSS)
+        sub = QHBoxLayout(self._sub_nav)
+        sub.setContentsMargins(18, 0, 18, 0)
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self._nav_buttons: list[QPushButton] = []
+        for idx, text in enumerate(NAV_LABELS):
+            btn = QPushButton(text)
+            btn.setObjectName("TopNavBtn")
+            btn.setCheckable(True)
+            btn.setFixedHeight(40)
+            self._nav_group.addButton(btn, idx)
+            self._nav_buttons.append(btn)
+            sub.addWidget(btn)
+        sub.addStretch(1)
+        shell.addWidget(self._sub_nav)
 
         self.stack = QStackedWidget()
         self.slides_tab = SlidesTab(
@@ -294,7 +300,7 @@ class MainWindow(QMainWindow):
             auto_advance=self._project.auto_advance,
             sequence_loop=self._project.sequence_loop,
             fixtures=self._project.fixtures,
-            grand_master=self._project.grand_master,
+            color_presets=self._project.color_presets,
         )
         self.video_tab = VideoTab(
             self._project.zones,
@@ -319,21 +325,54 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.fixtures_tab)
         self.stack.addWidget(self.output_tab)
         self.stack.addWidget(self.simple_desk_tab)
-        shell.addWidget(self.stack, stretch=1)
+        self.show_view = ShowView(self._project.slides)
+        self.stack.addWidget(self.show_view)
+        # Short windows scroll the screen instead of squashing it or hiding the control bar.
+        screen = QScrollArea()
+        screen.setWidgetResizable(True)
+        screen.setFrameShape(QFrame.Shape.NoFrame)
+        screen.setWidget(self.stack)
+        shell.addWidget(screen, stretch=1)
+
+        self.override_panel = OverridePanel(self._project.fixtures, self._project.manual_overrides)
+        self.override_panel.setVisible(False)
+        shell.addWidget(self.override_panel)
+        self.control_bar = ControlBar(self._project.grand_master)
+        self.control_bar.set_override_count(len(self._project.manual_overrides))
+        self._btn_quick_play = self.control_bar.btn_play
+        self._status_pill = self.control_bar.status_pill
+        self._top_fps = self.control_bar.lbl_fps
+        self._btn_blackout = self.control_bar.btn_blackout
+        shell.addWidget(self.control_bar)
         self.setCentralWidget(central)
 
         status = QStatusBar()
         msg = (
             "Restored saved configuration."
             if self._restored_state
-            else "Ready — Click any slide to fire it live, or open Analyzer & Zones to right-click zones and configure analysis."
+            else "Ready. Click a slide or press its number to send it live. Edit in Design, patch in Setup."
         )
         status.showMessage(msg)
         self.setStatusBar(status)
 
     def switch_page(self, index: int) -> None:
         idx = max(0, min(self.stack.count() - 1, index))
+        if self._btn_lock.isChecked():
+            idx = SHOW_PAGE
+        mode = next(m for m, pages in MODES.items() if idx in pages)
+        self._mode_page[mode] = idx
+        self._mode_buttons[mode].setChecked(True)
+        self._sub_nav.setVisible(len(MODES[mode]) > 1)
+        for i, button in enumerate(self._nav_buttons):
+            button.setVisible(i in MODES[mode])
+        if idx == SHOW_PAGE and self._show_stale:
+            self._refresh_show_view()
         self.stack.setCurrentIndex(idx)
+        # Only the screen being shown decides how tall the scrollable area must be.
+        for i in range(self.stack.count()):
+            policy = QSizePolicy.Policy.Preferred if i == idx else QSizePolicy.Policy.Ignored
+            self.stack.widget(i).setSizePolicy(policy, policy)
+        self.stack.updateGeometry()
         # Hidden tabs are not updated, so refresh the new one straight away.
         if hasattr(self, "_engine"):
             self._update_visible_tab(self._engine.get_snapshot())
@@ -352,15 +391,23 @@ class MainWindow(QMainWindow):
         # Slides tab
         self.slides_tab.slidesChanged.connect(self._on_slides_changed)
         self.slides_tab.slideTriggered.connect(self._on_slide_triggered)
-        self.slides_tab.prevRequested.connect(self._on_prev_slide)
-        self.slides_tab.nextRequested.connect(self._on_next_slide)
-        self.slides_tab.playToggled.connect(self._on_play_toggled)
+        self.slides_tab.slideOrderChanged.connect(self._on_slide_order_changed)
+        self.slides_tab.presetsChanged.connect(self._on_presets_changed)
+        self.show_view.slideTriggered.connect(self._fire_slide)
+        self.control_bar.prevRequested.connect(self._on_prev_slide)
+        self.control_bar.nextRequested.connect(self._on_next_slide)
+        self.control_bar.btn_override.toggled.connect(self.override_panel.setVisible)
+        self.control_bar.btn_override.toggled.connect(self.show_view.set_compact)
+        self.override_panel.overrideChanged.connect(self._on_panel_override)
+        self.override_panel.releaseAllRequested.connect(self._on_release_all)
+        self._btn_lock.toggled.connect(self._on_lock_toggled)
+        self._btn_undo.clicked.connect(self.undo)
         self.slides_tab.autoAdvanceChanged.connect(self._on_auto_advance_changed)
         self.slides_tab.loopChanged.connect(self._on_seq_loop_changed)
         self.slides_tab.useSlidesModeRequested.connect(self._on_use_slides_mode)
         self.slides_tab.editSlideZonesRequested.connect(self._on_edit_slide_zones)
         self.slides_tab.editSlideAnalysisRequested.connect(self._on_edit_slide_analysis)
-        self.slides_tab.grandMasterChanged.connect(self._on_grand_master_changed)
+        self.control_bar.grandMasterChanged.connect(self._on_grand_master_changed)
 
         # Video / Analyzer tab
         self.video_tab.openVideoRequested.connect(self._open_video_dialog)
@@ -386,15 +433,106 @@ class MainWindow(QMainWindow):
         self.output_tab.settingsChanged.connect(self._on_output_settings_changed)
 
         # Simple Desk tab
-        self.simple_desk_tab.overrideChanged.connect(self._on_override_changed)
+        self.simple_desk_tab.overrideChanged.connect(self._on_desk_override)
         self.simple_desk_tab.clearOverridesRequested.connect(self._on_clear_overrides)
         self.simple_desk_tab.blackoutToggled.connect(self._set_blackout)
 
     def _is_typing(self) -> bool:
         focus = self.focusWidget()
-        return isinstance(focus, (QLineEdit, QPlainTextEdit))
+        return isinstance(focus, (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox))
+
+    def _fire_slide(self, index: int) -> None:
+        if 0 <= index < len(self._project.slides):
+            self.slides_tab._on_card_clicked(index)
+
+    def _on_lock_toggled(self, locked: bool) -> None:
+        self._btn_lock.setText("Show Locked" if locked else "Lock Show")
+        for widget in (self._mode_buttons["Design"], self._mode_buttons["Setup"],
+                       self._btn_undo, self._btn_load_slides):
+            widget.setEnabled(not locked)
+        if locked:
+            self.switch_page(SHOW_PAGE)
+
+    def _on_slide_order_changed(self, live_index: int) -> None:
+        # Follow the live slide to its new position without re-firing it.
+        self._engine.set_active_slide_index(live_index)
+        self._sync_analyzer_scope(slide_index=live_index)
+
+    def _on_presets_changed(self, presets: list) -> None:
+        self._project.color_presets = list(presets)
+        self._schedule_save()
+
+    def _refresh_show_view(self) -> None:
+        self._show_stale = False
+        self.show_view.set_slides(self.slides_tab.current_slides(), self._project.sequence_loop)
+
+    def _mark_show_stale(self) -> None:
+        # Rebuilt only when visible, so editing stays quick.
+        self._show_stale = True
+        if self.stack.currentIndex() == SHOW_PAGE:
+            self._refresh_show_view()
+
+    def _on_desk_override(self, ch: int, val: object) -> None:
+        self._on_override_changed(ch, val)
+        self.override_panel.apply_overrides(self._project.manual_overrides)
+
+    def _on_panel_override(self, ch: int, val: object) -> None:
+        self._on_override_changed(ch, val)
+        self.simple_desk_tab.apply_overrides(self._project.manual_overrides)
+
+    def _on_release_all(self) -> None:
+        self._on_clear_overrides()
+        self.simple_desk_tab.apply_overrides({})
+
+    # ------------------------------------------------------------------
+    # Undo
+    # ------------------------------------------------------------------
+
+    def undo(self) -> None:
+        if self._btn_lock.isChecked():
+            return
+        self._flush_pending_save()  # include an edit that hasn't been recorded yet
+        state = self._history.undo()
+        if state is None:
+            self.statusBar().showMessage("Nothing to undo.")
+            return
+        data = self._project.to_dict()
+        data.update(state)
+        restored = ProjectConfig.from_dict(data)
+        self._project.slides = restored.slides
+        self._project.zones = restored.zones
+        self._project.look = restored.look
+        self._project.fixtures = restored.fixtures
+
+        self.slides_tab.restore_slides(restored.slides)
+        self.video_tab.apply_config(
+            restored.zones, restored.look, loop=self._project.loop,
+            speed=self._project.playback_speed, muted=self._project.muted,
+        )
+        self.fixtures_tab.set_zones(restored.zones)
+        self.fixtures_tab.apply_fixtures(restored.fixtures)
+        self.video_tab.set_fixtures(restored.fixtures)
+        self.slides_tab.set_fixtures(restored.fixtures)
+        self.simple_desk_tab.set_fixtures(restored.fixtures)
+        self.override_panel.set_fixtures(restored.fixtures)
+        self._engine.update_slides(restored.slides)
+        self._engine.update_zones(restored.zones)
+        self._engine.update_look(restored.look)
+        self._engine.update_fixtures(restored.fixtures)
+        self._sync_analyzer_scope()
+        self._mark_show_stale()
+        self._persist_state()
+        self.statusBar().showMessage("Undone.")
 
     def _setup_shortcuts(self) -> None:
+        QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self).activated.connect(self.undo)
+        QShortcut(QKeySequence(Qt.Key.Key_M), self).activated.connect(
+            lambda: None if self._is_typing() else self.control_bar.btn_override.toggle()
+        )
+        for digit in range(10):  # 1-9 fire slides 1-9, 0 fires slide 10
+            QShortcut(QKeySequence(str(digit)), self).activated.connect(
+                lambda n=(digit - 1) % 10: None if self._is_typing() else self._fire_slide(n)
+            )
         QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(
             lambda: self._btn_blackout.toggle()
         )
@@ -425,7 +563,9 @@ class MainWindow(QMainWindow):
         self._save_timer.start()
 
     def _persist_state(self) -> bool:
-        ok = save_app_state(self._collect_project(), self._state_path)
+        project = self._collect_project()
+        self._history.record(project)
+        ok = save_app_state(project, self._state_path)
         if not ok:
             self.statusBar().showMessage(f"Warning: could not save app state to {self._state_path.name}")
         return ok
@@ -501,10 +641,15 @@ class MainWindow(QMainWindow):
             if not s.use_global_analysis and s.custom_analysis is None:
                 self._ensure_slide_custom_analysis(s)
                 self.slides_tab.update_slide_analysis(i, False, s.custom_analysis)
+        structural = [s.id for s in slides] != [s.id for s in self._project.slides]
         self._project.slides = slides
         self._engine.update_slides(slides)
         self._sync_analyzer_scope()
-        self._schedule_save()
+        self._mark_show_stale()
+        if structural:
+            self._persist_state()  # its own undo step: add, delete or reorder
+        else:
+            self._schedule_save()
 
     def _on_slide_triggered(self, index: int) -> None:
         self._audio.pause()
@@ -603,6 +748,7 @@ class MainWindow(QMainWindow):
     def _on_seq_loop_changed(self, loop: bool) -> None:
         self._project.sequence_loop = loop
         self._engine.set_sequence_loop(loop)
+        self._mark_show_stale()
         self._schedule_save()
 
     def _on_use_slides_mode(self) -> None:
@@ -733,6 +879,7 @@ class MainWindow(QMainWindow):
         self.video_tab.set_fixtures(fixtures)
         self.slides_tab.set_fixtures(fixtures)
         self.simple_desk_tab.set_fixtures(fixtures)
+        self.override_panel.set_fixtures(fixtures)
         self._schedule_save()
 
     def _on_grand_master_changed(self, level: float) -> None:
@@ -764,11 +911,14 @@ class MainWindow(QMainWindow):
         else:
             self._project.manual_overrides[str(ch)] = int(val)
             self._engine.set_manual_override(ch, int(val))
+        self.control_bar.set_override_count(len(self._project.manual_overrides))
         self._schedule_save()
 
     def _on_clear_overrides(self) -> None:
         self._project.manual_overrides.clear()
         self._engine.clear_manual_overrides()
+        self.control_bar.set_override_count(0)
+        self.override_panel.apply_overrides({})
         self._schedule_save()
 
     def _set_blackout(self, active: bool) -> None:
@@ -815,6 +965,7 @@ class MainWindow(QMainWindow):
         self._engine.set_source_mode("slides")
         self._engine.go_to_slide(0, trigger_transition=False)
         self._sync_analyzer_scope()
+        self._mark_show_stale()
         self._persist_state()
 
     def _save_slides_dialog(self) -> None:
@@ -866,7 +1017,7 @@ class MainWindow(QMainWindow):
     def _update_visible_tab(self, snap) -> None:
         """Only the tab on screen needs redrawing."""
         page = self.stack.currentWidget()
-        for tab in (self.slides_tab, self.video_tab, self.output_tab, self.simple_desk_tab):
+        for tab in (self.slides_tab, self.video_tab, self.output_tab, self.simple_desk_tab, self.show_view):
             if tab is page:
                 tab.update_snapshot(snap)
 
@@ -892,22 +1043,26 @@ class MainWindow(QMainWindow):
             self._sync_analyzer_scope(snap)
 
         self._update_visible_tab(snap)
+        if self.override_panel.isVisible():
+            self.override_panel.update_levels(snap.dmx_frame)
 
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
         if snap.blackout:
             pill_text, pill_state = "BLACKOUT", "error"
+        elif snap.backend_connected and snap.backend_id == "mock":
+            pill_text, pill_state = "TEST MODE · NO LIGHTS", "warn"
         elif snap.backend_connected:
             pill_text, pill_state = f"{src_tag} · {snap.backend_id.upper()}", "ok"
         elif snap.error_message:
             pill_text, pill_state = f"{snap.backend_id.upper()} ERROR", "error"
         else:
-            pill_text, pill_state = "OFFLINE", ""
+            pill_text, pill_state = "NOT CONNECTED", "error"
 
         if self._status_pill.text() != pill_text:
             self._status_pill.setText(pill_text)
         self._set_pill_state(pill_state)
 
-        fps_text = f"OUT {snap.output_fps:4.1f} Hz"
+        fps_text = f"Output {snap.output_fps:4.1f} Hz"
         if self._top_fps.text() != fps_text:
             self._top_fps.setText(fps_text)
         play_text = "Pause" if snap.playing else "Play"

@@ -210,6 +210,12 @@ class LightingEngine:
             self._source_mode = "slides"
             self._force_reanalyze = True
 
+    def set_active_slide_index(self, index: int) -> None:
+        """Follow a reordered deck without restarting or crossfading the live slide."""
+        with self._lock:
+            if 0 <= index < len(self._slides):
+                self._active_slide_index = index
+
     def next_slide(self) -> int:
         with self._lock:
             if not self._slides:

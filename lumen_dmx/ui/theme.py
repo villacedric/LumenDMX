@@ -1,11 +1,12 @@
 """Minimalist Spotify-inspired dark desktop stylesheet for LumenDMX."""
 
 DARK_CONSOLE_QSS = """
+QLabel#StatusPill[state="warn"] { color: #fbbf24; border: 2px solid #f59e0b; font-weight: 800; }
 QWidget {
     background-color: #121212;
     color: #ffffff;
     font-family: "Inter", "SF Pro Text", -apple-system, "Segoe UI", "Ubuntu", sans-serif;
-    font-size: 12px;
+    font-size: 13px;
 }
 
 QMainWindow, QDialog {
@@ -19,7 +20,7 @@ QToolTip {
     border: 1px solid #3e3e3e;
     border-radius: 6px;
     padding: 7px 10px;
-    font-size: 11px;
+    font-size: 13px;
 }
 
 /* Left Navigation Sidebar */
@@ -44,7 +45,7 @@ QLabel#BrandDot {
 }
 
 QLabel#BrandSub {
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 600;
     color: #727272;
     letter-spacing: 1.2px;
@@ -91,7 +92,7 @@ QLabel#StatusPill {
     border: 1px solid #2e2e2e;
     border-radius: 12px;
     padding: 4px 12px;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 700;
     color: #b3b3b3;
 }
@@ -114,7 +115,7 @@ QLabel#FpsBadge {
     border-radius: 10px;
     padding: 4px 10px;
     font-family: "JetBrains Mono", "SF Mono", "Consolas", monospace;
-    font-size: 11px;
+    font-size: 13px;
     color: #b3b3b3;
 }
 
@@ -157,7 +158,7 @@ QGroupBox::title {
     subcontrol-position: top left;
     left: 10px;
     padding: 0 6px;
-    font-size: 11px;
+    font-size: 13px;
     color: #b3b3b3;
     background-color: #181818;
     letter-spacing: 0.4px;
@@ -224,7 +225,7 @@ QPushButton#PillBtn {
     border: 1px solid #343434;
     border-radius: 12px;
     padding: 4px 10px;
-    font-size: 11px;
+    font-size: 13px;
     color: #e5e5e5;
 }
 
@@ -239,7 +240,7 @@ QPushButton#BlackoutBtn {
     border: 1.5px solid #e91429;
     color: #ff8a95;
     font-weight: 800;
-    font-size: 11px;
+    font-size: 13px;
     letter-spacing: 0.9px;
     padding: 6px 16px;
     border-radius: 15px;
@@ -261,7 +262,7 @@ QPushButton#OverrideBtn {
     border: 1px solid #363636;
     border-radius: 10px;
     padding: 2px 4px;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
     color: #b3b3b3;
 }
@@ -278,7 +279,7 @@ QLabel#InfoBadge {
     border: 1px solid #3a3a3a;
     border-radius: 7px;
     color: #b3b3b3;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
 }
 
@@ -421,7 +422,7 @@ QHeaderView::section {
     border-bottom: 1px solid #282828;
     padding: 7px 8px;
     font-weight: 700;
-    font-size: 11px;
+    font-size: 13px;
 }
 
 /* Scroll Areas & Minimal Scrollbars */
@@ -470,7 +471,7 @@ QProgressBar {
     border-radius: 4px;
     height: 8px;
     text-align: center;
-    font-size: 9px;
+    font-size: 11px;
     color: transparent;
 }
 
@@ -501,6 +502,6 @@ QStatusBar {
     background-color: #0a0a0a;
     border-top: 1px solid #1e1e1e;
     color: #b3b3b3;
-    font-size: 11px;
+    font-size: 13px;
 }
 """

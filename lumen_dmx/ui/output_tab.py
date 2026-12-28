@@ -118,7 +118,7 @@ class OutputTab(QWidget):
         mp = QVBoxLayout(mock_page)
         mp.setContentsMargins(0, 6, 0, 0)
         mock_info = QLabel(
-            "Mock / Dry-Run simulates a live 512-channel universe in memory with zero hardware required. "
+            "Test mode simulates a live 512-channel universe in memory. No lights are driven. "
             "Use the live fixture swatches and DMX Universe Heatmap below to verify output."
         )
         mock_info.setWordWrap(True)
@@ -160,7 +160,7 @@ class OutputTab(QWidget):
         )
         self._usb_note.setWordWrap(True)
         self._usb_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._usb_note.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._usb_note.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         usb_v.addWidget(self._usb_note)
         usb_v.addStretch(1)
         self._stack.addWidget(usb_page)
@@ -234,7 +234,7 @@ class OutputTab(QWidget):
         )
         qlc_note.setWordWrap(True)
         qlc_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        qlc_note.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        qlc_note.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         qlc_v.addWidget(qlc_note)
         qlc_v.addStretch(1)
         self._stack.addWidget(qlc_page)
@@ -280,7 +280,7 @@ class OutputTab(QWidget):
         )
         self._udmx_note.setWordWrap(True)
         self._udmx_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._udmx_note.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._udmx_note.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         udmx_v.addWidget(self._udmx_note)
         udmx_v.addStretch(1)
         self._stack.addWidget(udmx_page)

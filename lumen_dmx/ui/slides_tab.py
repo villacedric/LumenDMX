@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPixmap
+from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QImage, QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QGridLayout,
+    QApplication,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine import EngineSnapshot
-from ..models import Fixture, LookSettings, make_id
+from ..models import DEFAULT_COLOR_PRESETS, Fixture, LookSettings, make_id
 from ..slides import (
     SLIDE_GROUP_NAMES,
     SLIDE_GROUPS,
@@ -72,7 +73,7 @@ class _ColorButton(QPushButton):
         self.setStyleSheet(
             f"QPushButton {{ background-color: {qc.name()}; color: {fg}; "
             f"border: 1px solid #475569; border-radius: 4px; font-family: 'JetBrains Mono', monospace; "
-            f"font-weight: 700; font-size: 11px; }}"
+            f"font-weight: 700; font-size: 13px; }}"
         )
 
     def _pick(self) -> None:
@@ -87,10 +88,22 @@ class _SlideCard(QFrame):
     """ProPresenter-style slide tile with color-coded group header, thumbnail, and live badge."""
 
     clicked = Signal(int)
+    moved = Signal(int, int)  # (from_index, to_index)
 
-    def __init__(self, index: int, slide: Slide, is_live: bool, is_selected: bool, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        index: int,
+        slide: Slide,
+        is_live: bool,
+        is_selected: bool,
+        parent: QWidget | None = None,
+        draggable: bool = True,
+    ) -> None:
         super().__init__(parent)
         self._index = index
+        self._draggable = draggable
+        self._press_pos = None
+        self.setAcceptDrops(draggable)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(168)
         self.setMaximumWidth(260)
@@ -124,28 +137,28 @@ class _SlideCard(QFrame):
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(8, 0, 6, 0)
         lbl_grp = QLabel(f"{index + 1} · {slide.group.upper()}")
-        lbl_grp.setStyleSheet("background: transparent; color: #000000; font-size: 9px; font-weight: 800;")
+        lbl_grp.setStyleSheet("background: transparent; color: #000000; font-size: 11px; font-weight: 800;")
         hl.addWidget(lbl_grp)
         hl.addStretch(1)
         if not slide.use_global_zones:
             cz_chip = QLabel("CUSTOM ZONES")
             cz_chip.setStyleSheet(
                 "background: rgba(0,0,0,0.65); color: #fde68a; border-radius: 3px; padding: 0px 4px; "
-                "font-size: 8px; font-weight: 800;"
+                "font-size: 10px; font-weight: 800;"
             )
             hl.addWidget(cz_chip)
         if not slide.use_global_analysis:
             ca_chip = QLabel("CUSTOM LOOK")
             ca_chip.setStyleSheet(
                 "background: rgba(0,0,0,0.65); color: #67e8f9; border-radius: 3px; padding: 0px 4px; "
-                "font-size: 8px; font-weight: 800;"
+                "font-size: 10px; font-weight: 800;"
             )
             hl.addWidget(ca_chip)
         if is_live:
             live_chip = QLabel("LIVE")
             live_chip.setStyleSheet(
                 "background: #000000; color: #1ed760; border-radius: 3px; padding: 0px 5px; "
-                "font-size: 8px; font-weight: 800;"
+                "font-size: 10px; font-weight: 800;"
             )
             hl.addWidget(live_chip)
         lay.addWidget(hdr)
@@ -166,12 +179,12 @@ class _SlideCard(QFrame):
         foot = QHBoxLayout()
         foot.setContentsMargins(8, 0, 8, 0)
         title_lbl = QLabel(slide.title)
-        title_lbl.setStyleSheet("background: transparent; color: #ffffff; font-weight: 600; font-size: 11px;")
+        title_lbl.setStyleSheet("background: transparent; color: #ffffff; font-weight: 600; font-size: 13px;")
         dur_text = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
         dur_lbl = QLabel(dur_text)
         dur_lbl.setStyleSheet(
             "background: #282828; color: #b3b3b3; border-radius: 4px; padding: 1px 5px; "
-            "font-family: 'JetBrains Mono', monospace; font-size: 9px;"
+            "font-family: 'JetBrains Mono', monospace; font-size: 11px;"
         )
         foot.addWidget(title_lbl, stretch=1)
         foot.addWidget(dur_lbl)
@@ -179,8 +192,38 @@ class _SlideCard(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self._index)
+            self._press_pos = event.position().toPoint()
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        # Fire on release, so that starting a drag doesn't send the slide live.
+        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
+            self._press_pos = None
+            self.clicked.emit(self._index)
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self._draggable or self._press_pos is None:
+            return
+        if (event.position().toPoint() - self._press_pos).manhattanLength() < QApplication.startDragDistance():
+            return
+        self._press_pos = None
+        data = QMimeData()
+        data.setData("application/x-lumen-slide", str(self._index).encode())
+        drag = QDrag(self)
+        drag.setMimeData(data)
+        drag.setPixmap(self.grab().scaledToWidth(140))
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat("application/x-lumen-slide"):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        source = int(bytes(event.mimeData().data("application/x-lumen-slide")).decode())
+        event.acceptProposedAction()
+        # Deferred: the drag is still running on a card this move will delete.
+        QTimer.singleShot(0, lambda s=source, t=self._index, sig=self.moved: sig.emit(s, t))
 
 
 class _SectionHeader(QToolButton):
@@ -211,7 +254,7 @@ class _CollapsibleSection(QFrame):
         self.setStyleSheet(
             "QFrame#Section { background: #181818; border: 1px solid #282828; border-radius: 8px; }"
             "QToolButton#SectionHeader { background: transparent; color: #ffffff; border: 1px solid transparent; "
-            "border-radius: 7px; padding: 9px 8px; font-size: 12px; font-weight: 700; }"
+            "border-radius: 7px; padding: 9px 8px; font-size: 13px; font-weight: 700; }"
             "QToolButton#SectionHeader:hover { background: #222222; }"
             "QToolButton#SectionHeader:focus { border-color: #1db954; }"
         )
@@ -264,7 +307,8 @@ class SlidesTab(QWidget):
     useSlidesModeRequested = Signal()
     editSlideZonesRequested = Signal(int)  # Jump to Analyzer & Zones for slide index
     editSlideAnalysisRequested = Signal(int)  # Jump to Analyzer & Zones (Analysis Mode) for slide index
-    grandMasterChanged = Signal(float)  # 0..1 brightness ceiling for all fixtures
+    slideOrderChanged = Signal(int)  # new index of the live slide after a drag
+    presetsChanged = Signal(list)  # list[str] of '#RRGGBB'
 
     def __init__(
         self,
@@ -273,11 +317,13 @@ class SlidesTab(QWidget):
         sequence_loop: bool = True,
         parent: QWidget | None = None,
         fixtures: list[Fixture] | None = None,
-        grand_master: float = 1.0,
+        color_presets: list[str] | None = None,
     ) -> None:
         super().__init__(parent)
         self._fixtures: list[Fixture] = list(fixtures or [])
         self._color_buttons: dict[str, _ColorButton] = {}
+        self._color_checks: dict[str, QCheckBox] = {}
+        self._presets: list[str] = list(color_presets or DEFAULT_COLOR_PRESETS)
         self._slides: list[Slide] = [s.copy() for s in slides]
         self._selected_idx: int = 0 if self._slides else -1
         self._live_idx: int = 0
@@ -296,18 +342,6 @@ class SlidesTab(QWidget):
         # Sequence control bar
         bar = QHBoxLayout()
         bar.setSpacing(5)
-
-        self._btn_prev = QPushButton("◀ Prev")
-        self._btn_prev.setStyleSheet("padding: 5px 10px;")
-        self._btn_prev.clicked.connect(self.prevRequested.emit)
-        self._btn_play = QPushButton("Pause")
-        self._btn_play.setObjectName("PrimaryBtn")
-        self._btn_play.setMinimumWidth(68)
-        self._btn_play.setStyleSheet("padding: 5px 12px;")
-        self._btn_play.clicked.connect(self.playToggled.emit)
-        self._btn_next = QPushButton("Next ▶")
-        self._btn_next.setStyleSheet("padding: 5px 10px;")
-        self._btn_next.clicked.connect(self.nextRequested.emit)
 
         self._chk_auto = QCheckBox("Auto-Advance")
         self._chk_auto.setChecked(auto_advance)
@@ -328,7 +362,8 @@ class SlidesTab(QWidget):
         self._btn_dup.setStyleSheet("padding: 5px 10px;")
         self._btn_dup.clicked.connect(self._duplicate_slide)
         self._btn_del = QPushButton("Delete")
-        self._btn_del.setStyleSheet("padding: 5px 10px;")
+        self._btn_del.setToolTip("Delete the selected slide (Undo brings it back)")
+        self._btn_del.setStyleSheet("padding: 5px 10px; color: #f87171;")
         self._btn_del.clicked.connect(self._delete_slide)
         self._btn_left = QPushButton("←")
         self._btn_left.setToolTip("Move selected slide earlier in sequence")
@@ -341,19 +376,16 @@ class SlidesTab(QWidget):
         self._btn_right.setStyleSheet("padding: 5px 0px;")
         self._btn_right.clicked.connect(lambda: self._move_slide(1))
 
-        bar.addWidget(self._btn_prev)
-        bar.addWidget(self._btn_play)
-        bar.addWidget(self._btn_next)
-        bar.addSpacing(4)
         bar.addWidget(self._chk_auto)
         bar.addWidget(self._chk_loop)
         bar.addStretch(1)
         bar.addWidget(self._btn_add)
         bar.addWidget(self._btn_add_static)
         bar.addWidget(self._btn_dup)
-        bar.addWidget(self._btn_del)
         bar.addWidget(self._btn_left)
         bar.addWidget(self._btn_right)
+        bar.addSpacing(32)
+        bar.addWidget(self._btn_del)
         left.addLayout(bar)
 
         # Slide Deck banner (only visible when user switched to standalone video file mode)
@@ -382,25 +414,6 @@ class SlidesTab(QWidget):
         self._grid_scroll.setWidget(self._grid_container)
         left.addWidget(self._grid_scroll, stretch=1)
 
-        # Grand master: brightness ceiling over every slide and fixture
-        gm_row = QHBoxLayout()
-        gm_row.setSpacing(8)
-        gm_lbl = QLabel("MASTER DIMMER")
-        gm_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
-        self._sl_grand = QSlider(Qt.Orientation.Horizontal)
-        self._sl_grand.setRange(0, 100)
-        self._sl_grand.setToolTip("Brightness ceiling for all fixtures, on every slide and video.")
-        self._sl_grand.setAccessibleName("Master dimmer")
-        self._grand_lbl = QLabel()
-        self._grand_lbl.setMinimumWidth(40)
-        self._grand_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #1ed760;")
-        self._sl_grand.valueChanged.connect(self._on_grand_changed)
-        self.set_grand_master(grand_master)
-        gm_row.addWidget(gm_lbl)
-        gm_row.addWidget(self._sl_grand, stretch=1)
-        gm_row.addWidget(self._grand_lbl)
-        left.addLayout(gm_row)
-
         # Sequence progress row
         prog_row = QHBoxLayout()
         prog_row.setSpacing(8)
@@ -426,7 +439,7 @@ class SlidesTab(QWidget):
 
         prev_box = QVBoxLayout()
         prev_lbl = QLabel("LIVE SLIDE OUTPUT")
-        prev_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        prev_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self._live_preview = QLabel("Awaiting slide...")
         self._live_preview.setFixedSize(224, 126)
         self._live_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -439,7 +452,7 @@ class SlidesTab(QWidget):
 
         sw_box = QVBoxLayout()
         sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
-        sw_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self.swatch_monitor = FixtureSwatchMonitor()
         self.swatch_monitor.setFixedHeight(126)
         sw_box.addWidget(sw_lbl)
@@ -455,12 +468,12 @@ class SlidesTab(QWidget):
         right_col.setSpacing(8)
 
         ed_hdr = QLabel("SLIDE EDITOR")
-        ed_hdr.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        ed_hdr.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
         right_col.addWidget(ed_hdr)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(316)
+        scroll.setFixedWidth(348)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._ed_scroll = scroll
@@ -526,12 +539,12 @@ class SlidesTab(QWidget):
         cue_lay.addLayout(form)
         tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #727272; font-size: 10px; background: transparent;")
+        tip.setStyleSheet("color: #727272; font-size: 12px; background: transparent;")
         cue_lay.addWidget(tip)
 
         # Section: Zones & Per-Slide Analysis Routing
         routing_lay = self._ed_sections["routing"].body_layout
-        sub_qss = "color: #b3b3b3; font-size: 11px; font-weight: 700; background: transparent;"
+        sub_qss = "color: #b3b3b3; font-size: 13px; font-weight: 700; background: transparent;"
         zone_hdr = QLabel("Sampling Zones")
         zone_hdr.setStyleSheet(sub_qss)
         routing_lay.addWidget(zone_hdr)
@@ -554,7 +567,7 @@ class SlidesTab(QWidget):
         routing_lay.addLayout(z_pills)
 
         self._z_summary_lbl = QLabel("Using shared Global Zones")
-        self._z_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._z_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         self._z_summary_lbl.setWordWrap(True)
         routing_lay.addWidget(self._z_summary_lbl)
 
@@ -585,7 +598,7 @@ class SlidesTab(QWidget):
         routing_lay.addLayout(a_pills)
 
         self._a_summary_lbl = QLabel("Using shared Global Analysis")
-        self._a_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        self._a_summary_lbl.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         self._a_summary_lbl.setWordWrap(True)
         routing_lay.addWidget(self._a_summary_lbl)
 
@@ -701,6 +714,7 @@ class SlidesTab(QWidget):
             is_selected=(index == self._selected_idx),
         )
         card.clicked.connect(self._on_card_clicked)
+        card.moved.connect(self.move_slide_to)
         return card
 
     def _refresh_card(self, index: int) -> None:
@@ -768,22 +782,110 @@ class SlidesTab(QWidget):
                 widget.setParent(None)
                 widget.deleteLater()
         self._color_buttons.clear()
+        self._color_checks.clear()
 
         if not self._fixtures:
             layout.addWidget(QLabel("No fixtures patched."))
+            return
+
+        tools = QWidget()
+        tl = QHBoxLayout(tools)
+        tl.setContentsMargins(0, 0, 0, 0)
+        select_all = QPushButton("Select All")
+        select_all.clicked.connect(self._toggle_select_all)
+        color_selected = QPushButton("Color Selected...")
+        color_selected.clicked.connect(self._pick_for_selected)
+        tl.addWidget(select_all)
+        tl.addWidget(color_selected)
+        layout.addWidget(tools)
+
         for fx in self._fixtures:
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
-            name = QLabel(fx.name)
-            name.setMinimumWidth(110)
+            check = QCheckBox(fx.name)
+            check.setMinimumWidth(120)
             button = _ColorButton("#000000")
             button.setAccessibleName(f"Color for {fx.name}")
             button.colorChanged.connect(lambda color, fid=fx.id: self._on_fixture_color(fid, color))
+            self._color_checks[fx.id] = check
             self._color_buttons[fx.id] = button
-            lay.addWidget(name)
+            lay.addWidget(check)
             lay.addWidget(button, stretch=1)
             layout.addWidget(row)
+
+        layout.addWidget(QLabel("Presets (ticked fixtures, or all if none)"))
+        presets = QWidget()
+        grid = QGridLayout(presets)
+        grid.setContentsMargins(0, 0, 0, 0)
+        for i, color in enumerate(self._presets):
+            swatch = QPushButton()
+            swatch.setFixedSize(40, 30)
+            swatch.setStyleSheet(f"background: {color}; border: 1px solid #555; border-radius: 4px;")
+            swatch.setAccessibleName(f"Preset {color}")
+            swatch.setToolTip(f"{color}. Right-click to remove.")
+            swatch.clicked.connect(lambda _=False, c=color: self.apply_preset(c))
+            swatch.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            swatch.customContextMenuRequested.connect(lambda _, c=color: self.remove_preset(c))
+            grid.addWidget(swatch, i // 5, i % 5)
+        layout.addWidget(presets)
+        save = self._btn_save_preset = QPushButton("Save Ticked Color as Preset")
+        save.setToolTip("Tick a fixture first, then save its color")
+        save.setEnabled(False)
+        save.clicked.connect(self.save_preset)
+        for check in self._color_checks.values():
+            check.toggled.connect(lambda _=False: save.setEnabled(bool(self._ticked())))
+        layout.addWidget(save)
+
+    def _ticked(self) -> list[str]:
+        return [fid for fid, check in self._color_checks.items() if check.isChecked()]
+
+    def _toggle_select_all(self) -> None:
+        on = len(self._ticked()) < len(self._color_checks)
+        for check in self._color_checks.values():
+            check.setChecked(on)
+
+    def _pick_for_selected(self) -> None:
+        if not self._ticked():
+            return
+        chosen = QColorDialog.getColor(QColor("#ffffff"), self, "Color for Ticked Fixtures")
+        if chosen.isValid():
+            self.apply_preset(chosen.name())
+
+    def apply_preset(self, color: str) -> None:
+        """Color the ticked fixtures, or every fixture if none are ticked."""
+        if not (0 <= self._selected_idx < len(self._slides)):
+            return
+        slide = self._slides[self._selected_idx]
+        if slide.kind != "static":
+            return
+        for fid in self._ticked() or list(self._color_checks):
+            slide.fixture_colors[fid] = color
+        self._sync_static_ui(slide)
+        self._refresh_card(self._selected_idx)
+        self.slidesChanged.emit(self.current_slides())
+
+    def save_preset(self) -> None:
+        ticked = self._ticked()
+        if not ticked or not (0 <= self._selected_idx < len(self._slides)):
+            return
+        saved = self._slides[self._selected_idx].fixture_colors.get(ticked[0])
+        color = (saved or self._color_buttons[ticked[0]].color_hex()).lower()
+        if color not in self._presets:
+            self._set_presets((self._presets + [color])[-20:])
+
+    def remove_preset(self, color: str) -> None:
+        self._set_presets([c for c in self._presets if c != color])
+
+    def _set_presets(self, presets: list[str]) -> None:
+        self._presets = presets
+        ticked = self._ticked()
+        self._build_fixture_rows()
+        for fid in ticked:
+            self._color_checks[fid].setChecked(True)
+        if 0 <= self._selected_idx < len(self._slides):
+            self._sync_static_ui(self._slides[self._selected_idx])
+        self.presetsChanged.emit(list(presets))
 
     def _sync_static_ui(self, s: Slide) -> None:
         static = s.kind == "static"
@@ -805,16 +907,6 @@ class SlidesTab(QWidget):
         self._build_fixture_rows()
         if 0 <= self._selected_idx < len(self._slides):
             self._sync_static_ui(self._slides[self._selected_idx])
-
-    def _on_grand_changed(self, percent: int) -> None:
-        self._grand_lbl.setText(f"{percent}%")
-        self.grandMasterChanged.emit(percent / 100.0)
-
-    def set_grand_master(self, level: float) -> None:
-        self._sl_grand.blockSignals(True)
-        self._sl_grand.setValue(int(round(level * 100)))
-        self._sl_grand.blockSignals(False)
-        self._grand_lbl.setText(f"{self._sl_grand.value()}%")
 
     def _sync_zone_ui(self, s: Slide) -> None:
         self._btn_z_global.setChecked(s.use_global_zones)
@@ -1000,6 +1092,29 @@ class SlidesTab(QWidget):
         self.slidesChanged.emit(self.current_slides())
         self.slideTriggered.emit(self._live_idx)
 
+    def move_slide_to(self, source: int, target: int) -> None:
+        """Drag-and-drop reorder."""
+        count = len(self._slides)
+        if not (0 <= source < count and 0 <= target < count) or source == target:
+            return
+        live = self._slides[self._live_idx].id
+        moving = self._slides.pop(source)
+        self._slides.insert(target, moving)
+        self._live_idx = next(i for i, s in enumerate(self._slides) if s.id == live)
+        self._selected_idx = target
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+        self.slideOrderChanged.emit(self._live_idx)
+
+    def restore_slides(self, slides: list[Slide]) -> None:
+        """Replace the deck (used by Undo) while keeping the selection."""
+        self._slides = [s.copy() for s in slides]
+        self._selected_idx = max(0, min(len(self._slides) - 1, self._selected_idx))
+        self._live_idx = max(0, min(len(self._slides) - 1, self._live_idx))
+        self._load_editor_from_selected()
+        self._rebuild_grid()
+
     def _move_slide(self, delta: int) -> None:
         idx = self._selected_idx
         target = idx + delta
@@ -1036,7 +1151,6 @@ class SlidesTab(QWidget):
 
     def update_snapshot(self, snap: EngineSnapshot) -> None:
         self._mode_banner.setVisible(snap.source_mode != "slides")
-        self._btn_play.setText("Pause" if snap.slide_playing else "Play")
 
         if snap.active_slide_index != self._live_idx and 0 <= snap.active_slide_index < len(self._slides):
             self._live_idx = snap.active_slide_index

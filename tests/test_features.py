@@ -30,7 +30,8 @@ from lumen_dmx.models import (
     save_app_state,
 )
 from lumen_dmx.slides import Slide, default_slides
-from lumen_dmx.ui.main_window import MainWindow
+from lumen_dmx.ui.control_bar import ControlBar
+from lumen_dmx.ui.main_window import SHOW_PAGE, MainWindow
 from lumen_dmx.ui.output_tab import OutputTab
 from lumen_dmx.ui.slides_tab import SlidesTab
 from lumen_dmx.ui.video_tab import VideoTab, clamp_popup_position
@@ -545,9 +546,10 @@ def test_static_slide_editor_and_saving(qapp: QApplication) -> None:
     assert loaded.slides[-1].fixture_colors["fix_1"] == "#123456"
     assert loaded.grand_master == 0.4
 
+    bar = ControlBar()
     levels = []
-    tab.grandMasterChanged.connect(levels.append)
-    tab._sl_grand.setValue(25)
+    bar.grandMasterChanged.connect(levels.append)
+    bar.sl_grand.setValue(25)
     assert levels == [0.25]
 
 
@@ -604,3 +606,127 @@ def test_slow_output_send_does_not_block_ui_calls() -> None:
     finally:
         release.set()
         engine.stop()
+
+
+# ---------------------------------------------------------------------------
+# Show / Design / Setup modes, manual override, undo, presets
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def window(qapp: QApplication, tmp_path: Path):
+    win = MainWindow(state_path=tmp_path / "state.json")
+    win.show()
+    qapp.processEvents()
+    yield win
+    win.close()
+
+
+def test_starts_on_show_and_lock_blocks_editing(window: MainWindow) -> None:
+    assert window.stack.currentIndex() == SHOW_PAGE
+    window.switch_page(2)
+    assert window._mode_buttons["Setup"].isChecked()
+    assert [b.isVisible() for b in window._nav_buttons] == [False, False, True, True, True]
+
+    window._btn_lock.setChecked(True)
+    assert window.stack.currentIndex() == SHOW_PAGE
+    window.switch_page(0)
+    assert window.stack.currentIndex() == SHOW_PAGE
+    assert not window._btn_undo.isEnabled()
+
+    window._btn_lock.setChecked(False)
+    window.switch_page(0)
+    assert window.stack.currentIndex() == 0
+
+
+def test_manual_override_from_show_screen(window: MainWindow) -> None:
+    window._btn_lock.setChecked(True)  # override stays usable while locked
+    window.control_bar.btn_override.setChecked(True)
+    assert window.override_panel.isVisible()
+    assert window.show_view.swatch_monitor.isHidden()  # compact Show screen
+
+    strip = window.override_panel.strips[1]
+    strip.update_live_value(90)  # following the show must not take the channel over
+    assert window._engine._manual_overrides == {}
+    strip._slider.setSliderPosition(200)  # same path as a drag, click or scroll
+    assert window._project.manual_overrides["1"] == 200
+    assert window._engine._manual_overrides["1"] == 200
+    assert window.simple_desk_tab.current_overrides()["1"] == 200
+    assert "(1)" in window.control_bar.btn_override.text()
+
+    window.override_panel.releaseAllRequested.emit()
+    assert window._engine._manual_overrides == {}
+    assert window.simple_desk_tab.current_overrides() == {}
+    assert window.control_bar.btn_override.text() == "Manual Override"
+
+
+def test_delete_and_fixture_patch_can_be_undone(window: MainWindow) -> None:
+    tab = window.slides_tab
+    ids = [s.id for s in tab.current_slides()]
+    tab._on_card_clicked(1)
+    tab._btn_del.click()
+    assert [s.id for s in tab.current_slides()] == ids[:1] + ids[2:]
+
+    window.undo()
+    assert [s.id for s in tab.current_slides()] == ids
+    assert [s.id for s in window._engine._slides] == ids
+    window.switch_page(SHOW_PAGE)
+    assert len(window.show_view.cards) == len(ids)
+    window.switch_page(0)
+
+    fixtures = window.fixtures_tab.current_fixtures()
+    old_address = fixtures[0].address
+    fixtures[0].address = 100
+    window.fixtures_tab.apply_fixtures(fixtures)
+    window._on_fixtures_changed(window.fixtures_tab.current_fixtures())
+    window._flush_pending_save()
+    window.undo()
+    assert window.fixtures_tab.current_fixtures()[0].address == old_address
+
+
+def test_reorder_keeps_the_same_slide_live(window: MainWindow) -> None:
+    ids = [s.id for s in window.slides_tab.current_slides()]
+    window._fire_slide(0)
+    window.slides_tab.move_slide_to(0, 2)
+    assert [s.id for s in window._engine._slides] == ids[1:3] + ids[:1] + ids[3:]
+    assert window._engine._active_slide_index == 2
+
+
+def test_color_presets_apply_to_ticked_fixtures_and_persist(window: MainWindow, tmp_path: Path) -> None:
+    tab = window.slides_tab
+    tab._btn_add_static.click()
+    tab.apply_preset("#112233")
+    colors = tab.current_slides()[-1].fixture_colors
+    assert set(colors.values()) == {"#112233"}
+
+    tab._on_fixture_color("fix_1", "#abcdef")
+    before = list(window._project.color_presets)
+    assert not tab._btn_save_preset.isEnabled()  # nothing ticked yet
+    tab._color_checks["fix_1"].setChecked(True)
+    assert tab._btn_save_preset.isEnabled()
+    tab._btn_save_preset.click()
+    window._flush_pending_save()
+    saved = load_app_state(tmp_path / "state.json")[0]
+    assert saved.color_presets == before + ["#abcdef"]
+
+
+def test_override_panel_shows_all_channels_in_pages_of_16(window: MainWindow) -> None:
+    window.control_bar.btn_override.setChecked(True)
+    panel = window.override_panel
+    patched = sorted(panel.strips)
+
+    panel.btn_all.click()
+    assert sorted(panel.strips) == list(range(1, 17))
+    panel.btn_next_page.click()
+    assert sorted(panel.strips) == list(range(17, 33))
+    assert "017" in panel.lbl_range.text() and "032" in panel.lbl_range.text()
+
+    panel.strips[20]._slider.setSliderPosition(128)  # unpatched channel
+    assert window._engine._manual_overrides["20"] == 128
+    panel.btn_prev_page.click()
+    panel.btn_next_page.click()
+    assert panel.strips[20]._slider.value() == 128  # still held after paging away
+
+    panel.spin_page.setValue(32)
+    assert max(panel.strips) == 512
+    panel.btn_all.click()
+    assert sorted(panel.strips) == patched

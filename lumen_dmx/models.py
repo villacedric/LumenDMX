@@ -20,6 +20,11 @@ SLIDES_FILE_FORMAT = "lumendmx.slides"
 # Standard DMX fixture channel layouts used by common stage washes, PARs, and bars.
 # Channel codes:
 #   R = Red, G = Green, B = Blue, W = White, A = Amber, D = Dimmer, S = Strobe (held at 0 / open)
+DEFAULT_COLOR_PRESETS: list[str] = [
+    "#ffffff", "#ffb060", "#ff0000", "#ff7000", "#ffd000",
+    "#00ff00", "#00e0ff", "#0000ff", "#a000ff", "#ff00a0",
+]
+
 FIXTURE_PROFILES: dict[str, list[str]] = {
     "RGB": ["R", "G", "B"],
     "RGBW": ["R", "G", "B", "W"],
@@ -332,6 +337,7 @@ class ProjectConfig:
     auto_advance: bool = False
     sequence_loop: bool = True
     grand_master: float = 1.0  # 0..1 brightness ceiling applied to every fixture
+    color_presets: list[str] = field(default_factory=lambda: list(DEFAULT_COLOR_PRESETS))
     slides: list[Any] = field(default_factory=list)  # list[Slide]
     zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
     fixtures: list[Fixture] = field(default_factory=list)
@@ -423,6 +429,7 @@ class ProjectConfig:
         return cls(
             version=str(data.get("version", SCHEMA_VERSION)),
             grand_master=grand_master,
+            color_presets=[str(c) for c in data.get("color_presets", DEFAULT_COLOR_PRESETS)][:20],
             source_mode=source_mode,
             video_path=str(data.get("video_path", "")),
             playback_speed=max(0.1, min(4.0, float(data.get("playback_speed", 1.0)))),
