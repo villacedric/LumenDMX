@@ -40,7 +40,7 @@ from ..slides import (
     Slide,
     render_slide_thumbnail,
 )
-from .theme import is_glass
+from .theme import is_glass, rounded
 from .widgets import FixtureSwatchMonitor
 
 
@@ -122,10 +122,14 @@ class _SlideCard(QFrame):
 
         radius = 8
         if is_glass():
-            radius = 18
-            bg = "rgba(255,255,255,48)" if (is_live or is_selected) else "rgba(255,255,255,22)"
-            if not (is_live or is_selected):
-                border = "1px solid rgba(255,255,255,50)"
+            radius = 22
+            top = 62 if (is_live or is_selected) else 41
+            bg = (f"qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 rgba(255,255,255,{top}), "
+                  "stop:1 rgba(255,255,255,13))")
+            if is_live:
+                border = "2px solid #4ade80"
+            elif not is_selected:
+                border = "1px solid rgba(255,255,255,56)"
 
         self.setObjectName("SlideCard")
         self.setStyleSheet(
@@ -133,6 +137,9 @@ class _SlideCard(QFrame):
         )
 
         lay = QVBoxLayout(self)
+        if is_glass():
+            self._build_glass_card(lay, index, slide, group_hex, is_live, draggable)
+            return
         lay.setContentsMargins(0, 0, 0, 7)
         lay.setSpacing(5)
 
@@ -197,6 +204,51 @@ class _SlideCard(QFrame):
         )
         foot.addWidget(title_lbl, stretch=1)
         foot.addWidget(dur_lbl)
+        lay.addLayout(foot)
+
+    def _build_glass_card(self, lay, index, slide, group_hex, is_live, draggable) -> None:
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+
+        thumb_rgb = render_slide_thumbnail(slide, width=210, height=112)
+        h, w, ch = thumb_rgb.shape
+        qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
+        image = QLabel()
+        image.setPixmap(rounded(QPixmap.fromImage(qimg), 15))
+        image.setScaledContents(True)
+        image.setFixedHeight(104)
+        lay.addWidget(image)
+
+        foot = QHBoxLayout()
+        foot.setContentsMargins(6, 0, 4, 0)
+        foot.setSpacing(8)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background: {group_hex}; border-radius: 4px;")
+        dot.setToolTip(slide.group)
+        title = QLabel(f"{index + 1}. {slide.title}")
+        title.setMinimumWidth(40)
+        title.setStyleSheet("font-weight: 600; font-size: 13px;")
+        foot.addWidget(dot)
+        foot.addWidget(title, stretch=1)
+        chips = []
+        if draggable:  # editing details, left off the Show screen
+            if not slide.use_global_zones:
+                chips.append(("ZONES", "#fde68a", "rgba(0,0,0,110)"))
+            if not slide.use_global_analysis:
+                chips.append(("LOOK", "#67e8f9", "rgba(0,0,0,110)"))
+            duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
+            chips.append((duration, "#d8d8e8", "rgba(0,0,0,70)"))
+        if is_live:
+            chips.append(("LIVE", "#052e16", "#4ade80"))
+        for text, color, background in chips:
+            chip = QLabel(text)
+            chip.setFixedHeight(18)
+            chip.setStyleSheet(
+                f"color: {color}; background: {background}; border-radius: 9px; padding: 0 7px; "
+                "font-size: 11px; font-weight: 700;"
+            )
+            foot.addWidget(chip)
         lay.addLayout(foot)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1186,6 +1238,6 @@ class SlidesTab(QWidget):
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.FastTransformation,
             )
-            self._live_preview.setPixmap(pix)
+            self._live_preview.setPixmap(rounded(pix, 16) if is_glass() else pix)
 
         self.swatch_monitor.set_swatches(snap.swatches)

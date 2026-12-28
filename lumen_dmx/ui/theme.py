@@ -6,8 +6,8 @@ live blur, so it costs little while the show is running.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF
-from PySide6.QtGui import QColor, QPainter, QRadialGradient
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QRadialGradient
 
 _glass = False
 
@@ -38,14 +38,28 @@ def surface(dark_hex: str) -> QColor:
     return QColor(dark_hex)
 
 
+def rounded(pixmap: QPixmap, radius: float) -> QPixmap:
+    """A copy of the picture with rounded corners."""
+    result = QPixmap(pixmap.size())
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(result.rect()), radius, radius)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return result
+
+
 def paint_backdrop(painter: QPainter, width: int, height: int) -> None:
     """The soft colour glow that the glass panels sit on."""
     painter.fillRect(0, 0, width, height, QColor("#0b0b16"))
     for x, y, radius, color in (
-        (0.12, 0.15, 0.55, (79, 70, 229, 140)),
-        (0.88, 0.08, 0.50, (2, 132, 199, 115)),
-        (0.72, 0.95, 0.55, (147, 51, 234, 100)),
-        (0.15, 1.00, 0.45, (13, 148, 136, 80)),
+        (0.12, 0.15, 0.55, (79, 70, 229, 215)),
+        (0.88, 0.08, 0.50, (2, 132, 199, 190)),
+        (0.72, 0.95, 0.55, (147, 51, 234, 155)),
+        (0.15, 1.00, 0.45, (13, 148, 136, 115)),
     ):
         glow = QRadialGradient(QPointF(width * x, height * y), width * radius)
         glow.setColorAt(0.0, QColor(*color))
@@ -567,18 +581,20 @@ QLabel#PreviewFrame { background: #181818; border: 1px solid #282828; border-rad
 
 _GLASS_RULES = """
 QWidget { background-color: transparent; }
-QMainWindow, QDialog { background-color: #17162a; }
-QStatusBar { background-color: #0b0b16; border-top: 1px solid rgba(255,255,255,35); }
+QDialog { background-color: #17162a; }
+QMainWindow { background: transparent; }
+QStatusBar { background: transparent; border: none; color: #d8d8e8; }
 QToolTip, QMenu, QComboBox QAbstractItemView, QComboBoxPrivateContainer {
     background-color: #201f38; border: 1px solid rgba(255,255,255,60);
 }
 
-QFrame#ConsoleBar {
-    background-color: rgba(255,255,255,26); border: 1px solid rgba(255,255,255,55); border-radius: 24px;
+QFrame#ConsoleBar, QFrame#InspectorCard, QFrame#SidePanel, QFrame#Section, QFrame#DeskBank, QGroupBox {
+    background: qlineargradient(x1:0, y1:0, x2:0.4, y2:1, stop:0 rgba(255,255,255,41), stop:1 rgba(255,255,255,13));
+    border: 1px solid rgba(255,255,255,50); border-top-color: rgba(255,255,255,95); border-radius: 22px;
 }
-QFrame#InspectorCard, QFrame#Section, QFrame#DeskBank, QGroupBox {
-    background-color: rgba(255,255,255,20); border: 1px solid rgba(255,255,255,48); border-radius: 18px;
-}
+QFrame#ConsoleBar { border-radius: 31px; }
+QFrame#Section { border-radius: 18px; }
+QFrame#InspectorCard { border-radius: 18px; }
 QGroupBox::title { background-color: transparent; color: #e5e5f0; }
 QScrollArea#SlideGrid { background: rgba(0,0,0,45); border: 1px solid rgba(255,255,255,40); border-radius: 18px; }
 QWidget#SlideGridBody { background: transparent; }
@@ -600,8 +616,16 @@ QPushButton#PillBtn:checked { background-color: #ffffff; color: #0b0b16; }
 QPushButton#BlackoutBtn { background-color: rgba(190,18,60,215); border: 1.5px solid #ff9aaa; color: #ffffff; }
 QPushButton#BlackoutBtn:hover { background-color: rgba(225,29,72,235); }
 QPushButton#BlackoutBtn:checked { background-color: #ff1f3d; border: 3px solid #ffffff; color: #ffffff; }
-QPushButton#OverrideBtn { background-color: rgba(255,255,255,28); border: 1px solid rgba(255,255,255,55); color: #e5e5f0; }
-QPushButton#OverrideBtn:checked { background-color: #fbbf24; border-color: #fbbf24; color: #1c1003; }
+QFrame#ConsoleBar QPushButton { border-radius: 20px; padding: 0 16px; }
+QFrame#ConsoleBar QPushButton#BlackoutBtn { border-radius: 22px; padding: 0 22px; }
+QFrame#ConsoleBar QLabel#StatusPill { border-radius: 18px; min-height: 28px; }
+QFrame#ConsoleBar QLabel#FpsBadge { background: transparent; border: none; }
+QFrame#InspectorCard QPushButton { border-radius: 13px; min-height: 20px; }
+QPushButton#OverrideBtn, QFrame#InspectorCard QPushButton#OverrideBtn {
+    background-color: rgba(255,255,255,30); border: 1px solid rgba(255,255,255,55); color: #ffffff;
+    border-radius: 14px; min-height: 28px; padding: 0;
+}
+QPushButton#OverrideBtn:checked, QFrame#InspectorCard QPushButton#OverrideBtn:checked { background-color: #fbbf24; border-color: #fbbf24; color: #1c1003; }
 
 QLabel#StatusPill { background-color: rgba(255,255,255,24); border-color: rgba(255,255,255,55); color: #e5e5f0; }
 QLabel#StatusPill[state="ok"] { background-color: rgba(29,185,84,70); border-color: #4ade80; color: #bbf7d0; }
@@ -617,10 +641,15 @@ QTableWidget {
     border: 1px solid rgba(255,255,255,40); gridline-color: rgba(255,255,255,30); border-radius: 16px;
 }
 QHeaderView::section { background-color: rgba(255,255,255,22); color: #e5e5f0; }
-QSlider::groove:horizontal { background: rgba(255,255,255,55); }
+QSlider::groove:horizontal { background: rgba(255,255,255,60); }
 QSlider::sub-page:horizontal { background: rgba(255,255,255,225); }
-QSlider::groove:vertical { background: rgba(0,0,0,110); }
-QSlider::add-page:vertical { background: rgba(255,255,255,225); }
+QSlider::groove:vertical { width: 12px; border-radius: 6px; background: rgba(0,0,0,100); }
+QSlider::add-page:vertical { border-radius: 6px; background: rgba(255,255,255,230); }
+QSlider::handle:vertical { height: 12px; margin: 0; border-radius: 6px; background: #ffffff; }
+QSlider[held="true"]::add-page:vertical, QSlider[held="true"]::handle:vertical { background: #fbbf24; }
+QSlider::groove:horizontal { height: 8px; border-radius: 4px; }
+QSlider::sub-page:horizontal { border-radius: 4px; }
+QSlider::handle:horizontal { width: 16px; margin: -4px 0; border-radius: 8px; }
 QProgressBar { background-color: rgba(255,255,255,40); }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: rgba(255,255,255,70); }
 """

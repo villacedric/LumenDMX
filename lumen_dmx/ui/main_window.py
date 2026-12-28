@@ -144,7 +144,7 @@ MODES: dict[str, tuple[int, ...]] = {"Show": (SHOW_PAGE,), "Design": (0, 1), "Se
 
 _TOP_NAV_QSS = """
 QFrame#TopNav { background: #000000; border: none; border-bottom: 1px solid #242424; }
-QFrame#TopNav QLabel { background: transparent; }
+QFrame#TopNav QLabel, QFrame#ModeSwitch { background: transparent; }
 QFrame#TopNav QPushButton#TopNavBtn {
     background: transparent; color: #b3b3b3; border: none; border-radius: 0;
     border-top: 3px solid transparent; border-bottom: 3px solid transparent;
@@ -157,32 +157,20 @@ QFrame#TopNav QPushButton#TopNavBtn:checked { color: #ffffff; border-bottom-colo
 
 
 _GLASS_NAV_QSS = """
-QFrame#TopNav { background: transparent; border-bottom: 1px solid rgba(255,255,255,40); }
+QFrame#TopNav { background: transparent; border: none; }
+QFrame#ModeSwitch {
+    background: rgba(255,255,255,26); border: 1px solid rgba(255,255,255,50);
+    border-top-color: rgba(255,255,255,95); border-radius: 23px;
+}
+QFrame#TopNav QPushButton#TopNavBtn {
+    border: none; border-radius: 18px; padding: 0 24px; color: #ffffff;
+    min-height: 36px; max-height: 36px; background: transparent;
+}
 QFrame#TopNav QPushButton#TopNavBtn:hover { background: rgba(255,255,255,30); }
-QFrame#TopNav QPushButton#TopNavBtn:focus { background: rgba(255,255,255,40); }
-QFrame#TopNav QPushButton#TopNavBtn:checked { background: rgba(255,255,255,45); border-bottom-color: #ffffff; }
+QFrame#TopNav QPushButton#TopNavBtn:focus { background: transparent; border: 1px solid rgba(255,255,255,90); }
+QFrame#TopNav QPushButton#TopNavBtn:checked { background: rgba(255,255,255,66); }
+QFrame#TopNav QPushButton { border-radius: 20px; min-height: 26px; padding: 6px 18px; }
 """
-
-
-class _Backdrop(QWidget):
-    """Window background: flat dark, or the colour glow behind the glass theme."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._cache: QPixmap | None = None
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        if not is_glass():
-            painter.fillRect(event.rect(), Qt.GlobalColor.black)
-            return
-        # The gradients are drawn once per window size, then only copied.
-        if self._cache is None or self._cache.size() != self.size():
-            self._cache = QPixmap(self.size())
-            cache_painter = QPainter(self._cache)
-            paint_backdrop(cache_painter, self.width(), self.height())
-            cache_painter.end()
-        painter.drawPixmap(event.rect(), self._cache, event.rect())
 
 
 class _PageStack(QStackedWidget):
@@ -227,6 +215,7 @@ class MainWindow(QMainWindow):
         self._engine = LightingEngine(self._project)
         self._mode_page = {mode: pages[0] for mode, pages in MODES.items()}
         self._show_stale = False
+        self._backdrop: QPixmap | None = None
 
         self._build_ui()
         self._wire_signals()
@@ -275,6 +264,15 @@ class MainWindow(QMainWindow):
         row.addSpacing(2)
         row.addWidget(dot)
         row.addSpacing(20)
+        self._nav_row = row
+        self._centre_index = row.count()
+        row.addStretch(0)  # stretched by the glass theme to centre the mode switch
+        switch = QFrame()
+        switch.setObjectName("ModeSwitch")
+        switch_row = self._switch_row = QHBoxLayout(switch)
+        switch_row.setContentsMargins(0, 0, 0, 0)
+        switch_row.setSpacing(2)
+        row.addWidget(switch, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
@@ -288,7 +286,7 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, m=mode: self.switch_page(self._mode_page[m]))
             self._mode_group.addButton(btn)
             self._mode_buttons[mode] = btn
-            row.addWidget(btn)
+            switch_row.addWidget(btn)
 
         row.addStretch(1)
 
@@ -305,8 +303,8 @@ class MainWindow(QMainWindow):
         return nav
 
     def _build_ui(self) -> None:
-        central = _Backdrop()
-        shell = QVBoxLayout(central)
+        central = QWidget()
+        shell = self._shell = QVBoxLayout(central)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
@@ -412,7 +410,36 @@ class MainWindow(QMainWindow):
         self._sub_nav.setStyleSheet(nav_qss)
         self.slides_tab.refresh_theme()
         self.show_view.refresh_theme()
+        self.override_panel.refresh_theme()
+
+        # Glass floats the bars off the window edges and centres the mode switch.
+        self._shell.setContentsMargins(*((18, 0, 18, 0) if glass else (0, 0, 0, 0)))
+        self._shell.setSpacing(3 if glass else 0)
+        self._nav_row.setContentsMargins(*((0, 0, 0, 0) if glass else (18, 0, 18, 0)))
+        self._nav_row.setStretch(self._centre_index, 1 if glass else 0)
+        self._switch_row.setContentsMargins(*((4, 4, 4, 4) if glass else (0, 0, 0, 0)))
+        for button in self._mode_buttons.values():
+            if glass:
+                button.setMinimumHeight(36)
+                button.setMaximumHeight(36)
+            else:
+                button.setFixedHeight(55)
+        self.control_bar.btn_prev.setText("Prev" if glass else "◀ Prev")
+        self.control_bar.btn_next.setText("Next" if glass else "Next ▶")
+        self.control_bar.set_override_count(len(self._project.manual_overrides))
         self.update()
+
+    def paintEvent(self, event) -> None:
+        if not is_glass():
+            super().paintEvent(event)
+            return
+        # The gradients are drawn once per window size, then only copied.
+        if self._backdrop is None or self._backdrop.size() != self.size():
+            self._backdrop = QPixmap(self.size())
+            cache_painter = QPainter(self._backdrop)
+            paint_backdrop(cache_painter, self.width(), self.height())
+            cache_painter.end()
+        QPainter(self).drawPixmap(event.rect(), self._backdrop, event.rect())
 
     def _on_glass_toggled(self, glass: bool) -> None:
         self._project.ui_theme = "glass" if glass else "dark"

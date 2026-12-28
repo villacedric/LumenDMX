@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QLinearGradient, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..dmx_mapper import FixtureOutputState
 from ..models import Zone
-from .theme import surface
+from .theme import is_glass, surface
 
 
 class VideoZoneCanvas(QWidget):
@@ -482,7 +482,9 @@ class FixtureSwatchMonitor(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(surface("#181818"))
         painter.setPen(surface("#262626"))
-        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
+        glass = is_glass()
+        if not glass:  # the glass look floats the tiles with no tray behind them
+            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
 
         if not self._swatches:
             painter.setPen(QColor("#727272"))
@@ -492,7 +494,7 @@ class FixtureSwatchMonitor(QWidget):
 
         n = len(self._swatches)
         pad = 8.0
-        gap = 8.0
+        gap = 14.0 if is_glass() else 8.0
         avail_w = max(40.0, float(self.width()) - pad * 2.0 - gap * (n - 1))
         card_w = min(172.0, max(54.0, avail_w / n))
         card_h = float(self.height()) - pad * 2.0
@@ -509,9 +511,16 @@ class FixtureSwatchMonitor(QWidget):
             if cx + card_w > self.width() - 4:
                 break
             card = QRectF(cx, pad, card_w, card_h)
-            painter.setBrush(surface("#202020"))
-            painter.setPen(surface("#2d2d2d"))
-            painter.drawRoundedRect(card, 7, 7)
+            if glass:
+                sheen = QLinearGradient(card.topLeft(), card.bottomRight())
+                sheen.setColorAt(0.0, QColor(255, 255, 255, 45))
+                sheen.setColorAt(1.0, QColor(255, 255, 255, 14))
+                painter.setBrush(sheen)
+                painter.setPen(QColor(255, 255, 255, 55))
+            else:
+                painter.setBrush(surface("#202020"))
+                painter.setPen(surface("#2d2d2d"))
+            painter.drawRoundedRect(card, 20 if glass else 7, 20 if glass else 7)
 
             lamp_rect = QRectF(cx + 8, pad + 7, card_w - 16, card_h - 40)
             rgb = QColor(sw.r, sw.g, sw.b)
@@ -519,10 +528,16 @@ class FixtureSwatchMonitor(QWidget):
                 glow = QColor(sw.r, sw.g, sw.b, 50)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(glow)
-                painter.drawRoundedRect(lamp_rect.adjusted(-2, -2, 2, 2), 6, 6)
+                if glass:  # a wider, softer halo
+                    glow.setAlpha(28)
+                    painter.setBrush(glow)
+                    for spread in (7, 5, 3):
+                        painter.drawRoundedRect(lamp_rect.adjusted(-spread, -spread, spread, spread), 17, 17)
+                else:
+                    painter.drawRoundedRect(lamp_rect.adjusted(-2, -2, 2, 2), 6, 6)
             painter.setBrush(rgb)
             painter.setPen(QColor("#333333"))
-            painter.drawRoundedRect(lamp_rect, 5, 5)
+            painter.drawRoundedRect(lamp_rect, 13 if glass else 5, 13 if glass else 5)
 
             if sw.w > 2 or sw.a > 2:
                 painter.setFont(meta_f)

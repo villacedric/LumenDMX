@@ -70,6 +70,12 @@ class _FaderStrip(QWidget):
         layout.addWidget(self._slider, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._ovr_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
 
+    def _show_held(self) -> None:
+        if bool(self._slider.property("held")) != self._overridden:
+            self._slider.setProperty("held", self._overridden)
+            self._slider.style().unpolish(self._slider)
+            self._slider.style().polish(self._slider)
+
     def configure(self, ch: int, role: str, tip: str, overridden: bool, override_val: int) -> None:
         self._ch = ch
         self._ch_lbl.setText(f"{ch:03d}")
@@ -82,6 +88,7 @@ class _FaderStrip(QWidget):
         self._ovr_btn.blockSignals(True)
         self._ovr_btn.setChecked(overridden)
         self._ovr_btn.blockSignals(False)
+        self._show_held()
 
         if overridden:
             self._slider.blockSignals(True)
@@ -104,6 +111,7 @@ class _FaderStrip(QWidget):
             self._ovr_btn.blockSignals(True)
             self._ovr_btn.setChecked(True)
             self._ovr_btn.blockSignals(False)
+            self._show_held()
         self._val_lbl.setText(str(val))
         self.overrideChanged.emit(self._ch, val)
 
@@ -114,6 +122,7 @@ class _FaderStrip(QWidget):
 
     def _on_override_toggled(self, checked: bool) -> None:
         self._overridden = checked
+        self._show_held()
         if checked:
             self.overrideChanged.emit(self._ch, self._slider.value())
         else:
