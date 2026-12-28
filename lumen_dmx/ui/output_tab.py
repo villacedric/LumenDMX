@@ -543,7 +543,7 @@ class OutputTab(QWidget):
         if self._diag_pkts.text() != pkts_text:
             self._diag_pkts.setText(pkts_text)
 
-        err_msg = snap.error_message or ""
+        err_msg = snap.engine_error or snap.error_message or ""
         if err_msg != self._last_err_text:
             self._last_err_text = err_msg
             if err_msg:

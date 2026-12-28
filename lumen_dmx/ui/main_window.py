@@ -1161,7 +1161,11 @@ class MainWindow(QMainWindow):
             self.override_panel.update_levels(snap.dmx_frame)
 
         src_tag = "SLIDES" if snap.source_mode == "slides" else "VIDEO"
-        if snap.blackout:
+        if snap.engine_error:
+            pill_text, pill_state = "LIGHTING ERROR", "error"
+        elif snap.reconnecting:
+            pill_text, pill_state = "RECONNECTING…", "error"
+        elif snap.blackout:
             pill_text, pill_state = "BLACKOUT", "error"
         elif snap.backend_connected and snap.backend_id == "mock":
             pill_text, pill_state = "TEST MODE · NO LIGHTS", "warn"
@@ -1175,6 +1179,8 @@ class MainWindow(QMainWindow):
         if self._status_pill.text() != pill_text:
             self._status_pill.setText(pill_text)
         self._set_pill_state(pill_state)
+        if self._status_pill.toolTip() != (snap.engine_error or snap.error_message):
+            self._status_pill.setToolTip(snap.engine_error or snap.error_message)
 
         fps_text = f"Output {snap.output_fps:4.1f} Hz"
         if self._top_fps.text() != fps_text:
