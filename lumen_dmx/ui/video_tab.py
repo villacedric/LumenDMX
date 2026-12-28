@@ -116,7 +116,7 @@ class _LabeledSlider(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(5)
         lbl = QLabel(label)
-        lbl.setStyleSheet("color: #e5e5e5; font-size: 11px; font-weight: 500; background: transparent;")
+        lbl.setStyleSheet("color: #e5e5e5; font-size: 13px; font-weight: 500; background: transparent;")
         if tooltip:
             lbl.setToolTip(tooltip)
             self.setToolTip(tooltip)
@@ -130,7 +130,7 @@ class _LabeledSlider(QWidget):
         self._val_lbl = QLabel(fmt.format(initial))
         self._val_lbl.setStyleSheet(
             "color: #1ed760; font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', monospace; "
-            "font-size: 11px; font-weight: 600; background: transparent;"
+            "font-size: 13px; font-weight: 600; background: transparent;"
         )
         top.addWidget(self._val_lbl)
 
@@ -220,9 +220,9 @@ class VideoTab(QWidget):
         sb_lay.setSpacing(8)
 
         self._scope_dot = QLabel("●")
-        self._scope_dot.setStyleSheet("color: #1db954; font-size: 11px; background: transparent;")
+        self._scope_dot.setStyleSheet("color: #1db954; font-size: 13px; background: transparent;")
         self._scope_lbl = QLabel("Editing: Global Zones (shared across slides & videos)")
-        self._scope_lbl.setStyleSheet("color: #e5e5e5; font-weight: 600; font-size: 11px; background: transparent;")
+        self._scope_lbl.setStyleSheet("color: #e5e5e5; font-weight: 600; font-size: 13px; background: transparent;")
 
         self._btn_scope_global = QPushButton("Global Zones")
         self._btn_scope_global.setObjectName("PillBtn")
@@ -275,9 +275,9 @@ class VideoTab(QWidget):
         self._scrub.sliderPressed.connect(lambda: setattr(self, "_scrubbing", True))
         self._scrub.sliderReleased.connect(self._on_scrub_released)
         self._scrub.sliderMoved.connect(self._on_scrub_moved)
-        self._fps_lbl = QLabel("VID -- | ANA -- | OUT -- FPS")
+        self._fps_lbl = QLabel("Video -- | Analysis -- | Output -- fps")
         self._fps_lbl.setObjectName("FpsBadge")
-        self._fps_lbl.setMinimumWidth(235)
+        self._fps_lbl.setMinimumWidth(320)
         self._fps_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scrub_row.addWidget(self._time_lbl)
         scrub_row.addWidget(self._scrub, stretch=1)
@@ -324,6 +324,7 @@ class VideoTab(QWidget):
         transport.addWidget(self._btn_demo)
         transport.addSpacing(6)
         transport.addWidget(self._btn_play)
+        self._btn_play.setVisible(False)  # the control bar has Play/Pause
         transport.addWidget(self._chk_loop)
         transport.addWidget(self._btn_mute)
         transport.addSpacing(6)
@@ -335,14 +336,14 @@ class VideoTab(QWidget):
 
         # Dominant Palette Bar
         pal_lbl = QLabel("EXTRACTED DOMINANT PALETTE")
-        pal_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        pal_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self.palette_bar = DominantPaletteBar()
         left.addWidget(pal_lbl)
         left.addWidget(self.palette_bar)
 
         # Real-time Fixture Swatch Monitor
         sw_lbl = QLabel("LIVE DMX FIXTURE MONITOR")
-        sw_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
+        sw_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px;")
         self.swatch_monitor = FixtureSwatchMonitor()
         left.addWidget(sw_lbl)
         left.addWidget(self.swatch_monitor)
@@ -356,7 +357,7 @@ class VideoTab(QWidget):
 
         selector_wrap = QFrame()
         selector_wrap.setObjectName("InspectorCard")
-        selector_wrap.setFixedWidth(332)
+        selector_wrap.setFixedWidth(360)
         sel_top = QVBoxLayout(selector_wrap)
         sel_top.setContentsMargins(10, 8, 10, 8)
         sel_top.setSpacing(5)
@@ -364,11 +365,11 @@ class VideoTab(QWidget):
         sel_hdr = QHBoxLayout()
         sel_hdr.setSpacing(6)
         sel_lbl = QLabel("INSPECTOR")
-        sel_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
+        sel_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #727272; letter-spacing: 0.9px; background: transparent;")
         self._analysis_scope_badge = QLabel("GLOBAL")
         self._analysis_scope_badge.setStyleSheet(
             "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
-            "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+            "border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
         )
         sel_hdr.addWidget(sel_lbl)
         sel_hdr.addStretch(1)
@@ -379,7 +380,7 @@ class VideoTab(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(332)
+        scroll.setFixedWidth(360)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         inspector = QWidget()
@@ -404,7 +405,7 @@ class VideoTab(QWidget):
         as_lay.setSpacing(6)
         self._an_scope_lbl = QLabel("Editing: Global Analysis (shared across slides & videos)")
         self._an_scope_lbl.setWordWrap(True)
-        self._an_scope_lbl.setStyleSheet("color: #d4d4d4; font-size: 11px; background: transparent;")
+        self._an_scope_lbl.setStyleSheet("color: #d4d4d4; font-size: 13px; background: transparent;")
         as_lay.addWidget(self._an_scope_lbl)
 
         as_pills = QHBoxLayout()
@@ -470,7 +471,7 @@ class VideoTab(QWidget):
             "adjust Edge Softness, view its projected color, assign fixtures, or delete it."
         )
         hint_an.setWordWrap(True)
-        hint_an.setStyleSheet("color: #8a8a8a; font-size: 11px; padding: 2px 4px; background: transparent;")
+        hint_an.setStyleSheet("color: #8a8a8a; font-size: 13px; padding: 2px 4px; background: transparent;")
         pa_lay.addWidget(hint_an)
 
         # Section: Motion / Energy
@@ -660,7 +661,7 @@ class VideoTab(QWidget):
             "• Delete zone"
         )
         zone_tip.setWordWrap(True)
-        zone_tip.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+        zone_tip.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
         ll.addWidget(zone_tip)
         pz_lay.addWidget(layout_grp)
 
@@ -758,10 +759,10 @@ class VideoTab(QWidget):
             meta_lay = QVBoxLayout()
             meta_lay.setSpacing(1)
             lbl_title = QLabel(f"Zone · {zone.name}")
-            lbl_title.setStyleSheet("color: #e5e5e5; font-size: 11px; font-weight: 700; background: transparent;")
+            lbl_title.setStyleSheet("color: #e5e5e5; font-size: 13px; font-weight: 700; background: transparent;")
             lbl_hex = QLabel(f"{hex_s}  RGB({r}, {g}, {b})")
             lbl_hex.setStyleSheet(
-                "color: #b3b3b3; font-family: 'JetBrains Mono', monospace; font-size: 10px; background: transparent;"
+                "color: #b3b3b3; font-family: 'JetBrains Mono', monospace; font-size: 12px; background: transparent;"
             )
             meta_lay.addWidget(lbl_title)
             meta_lay.addWidget(lbl_hex)
@@ -779,7 +780,7 @@ class VideoTab(QWidget):
             nw_lay.setContentsMargins(8, 4, 8, 4)
             nw_lay.setSpacing(6)
             name_lbl = QLabel("Name:")
-            name_lbl.setStyleSheet("color: #b3b3b3; font-size: 11px; background: transparent;")
+            name_lbl.setStyleSheet("color: #b3b3b3; font-size: 13px; background: transparent;")
             name_edit = QLineEdit(zone.name)
             name_edit.setMinimumWidth(160)
             name_edit.setPlaceholderText("Zone name...")
@@ -810,10 +811,10 @@ class VideoTab(QWidget):
             fw_lay.setSpacing(3)
             ft_top = QHBoxLayout()
             ft_lbl = QLabel("Edge Softness")
-            ft_lbl.setStyleSheet("color: #e5e5e5; font-size: 11px; background: transparent;")
+            ft_lbl.setStyleSheet("color: #e5e5e5; font-size: 13px; background: transparent;")
             ft_val = QLabel(f"{int(round(zone.feather * 100))}%")
             ft_val.setStyleSheet(
-                "color: #1ed760; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; background: transparent;"
+                "color: #1ed760; font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 600; background: transparent;"
             )
             ft_top.addWidget(ft_lbl)
             ft_top.addStretch(1)
@@ -1080,11 +1081,11 @@ class VideoTab(QWidget):
         self._btn_scope_custom.setChecked(not using_global)
 
         if not in_slides_mode or using_global:
-            self._scope_dot.setStyleSheet("color: #1db954; font-size: 11px; background: transparent;")
+            self._scope_dot.setStyleSheet("color: #1db954; font-size: 13px; background: transparent;")
             self._scope_lbl.setText("Editing: Global Zones (shared across slides & videos)")
         else:
             title = slide_title or "Active Slide"
-            self._scope_dot.setStyleSheet("color: #f59e0b; font-size: 11px; background: transparent;")
+            self._scope_dot.setStyleSheet("color: #f59e0b; font-size: 13px; background: transparent;")
             self._scope_lbl.setText(f"Editing: Custom Zones for '{title}'")
 
     def set_analysis_scope(
@@ -1108,7 +1109,7 @@ class VideoTab(QWidget):
             self._analysis_scope_badge.setText("GLOBAL")
             self._analysis_scope_badge.setStyleSheet(
                 "background: rgba(29, 185, 84, 0.16); color: #1ed760; border: 1px solid #1db954; "
-                "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+                "border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
             )
         else:
             title = slide_title or "Active Slide"
@@ -1116,7 +1117,7 @@ class VideoTab(QWidget):
             self._analysis_scope_badge.setText("SLIDE")
             self._analysis_scope_badge.setStyleSheet(
                 "background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid #f59e0b; "
-                "border-radius: 8px; padding: 1px 7px; font-size: 9px; font-weight: 700;"
+                "border-radius: 8px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
             )
 
     def apply_config(
@@ -1182,7 +1183,7 @@ class VideoTab(QWidget):
             self._scrub.blockSignals(False)
             self._time_lbl.setText(f"SLIDE {snap.active_slide_index + 1}/{max(1, snap.slide_count)}")
             self._fps_lbl.setText(
-                f"SLIDES {snap.video_fps:4.1f} | ANA {snap.analysis_fps:4.1f} | OUT {snap.output_fps:4.1f} FPS"
+                f"Slides {snap.video_fps:4.1f} | Analysis {snap.analysis_fps:4.1f} | Output {snap.output_fps:4.1f} fps"
             )
         else:
             self._scrub.setEnabled(True)
@@ -1195,5 +1196,5 @@ class VideoTab(QWidget):
 
             self._time_lbl.setText(f"{_fmt_time(snap.position_s)} / {_fmt_time(snap.duration_s)}")
             self._fps_lbl.setText(
-                f"VID {snap.video_fps:4.1f} | ANA {snap.analysis_fps:4.1f} | OUT {snap.output_fps:4.1f} FPS"
+                f"Video {snap.video_fps:4.1f} | Analysis {snap.analysis_fps:4.1f} | Output {snap.output_fps:4.1f} fps"
             )

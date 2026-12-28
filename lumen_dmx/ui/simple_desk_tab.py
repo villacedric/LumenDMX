@@ -44,16 +44,17 @@ class _FaderStrip(QWidget):
         self._role_lbl = QLabel("—")
         self._role_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._role_lbl.setFixedHeight(16)
-        self._role_lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748b;")
+        self._role_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #64748b;")
 
         self._val_lbl = QLabel("0")
         self._val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._val_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #7dd3fc; font-size: 11px;")
+        self._val_lbl.setStyleSheet("font-family: 'JetBrains Mono', monospace; color: #7dd3fc; font-size: 13px;")
 
         self._slider = QSlider(Qt.Orientation.Vertical)
         self._slider.setRange(0, 255)
         self._slider.setMinimumHeight(200)
-        self._slider.sliderMoved.connect(self._on_user_drag)
+        # actionTriggered covers drag, track click, scroll and arrow keys, but not live-value updates.
+        self._slider.actionTriggered.connect(lambda _: self._on_user_drag(self._slider.sliderPosition()))
         self._slider.valueChanged.connect(self._on_value_changed)
 
         self._ovr_btn = QPushButton("OVR")
@@ -74,7 +75,7 @@ class _FaderStrip(QWidget):
         self._ch_lbl.setText(f"{ch:03d}")
         self._role_lbl.setText(role if role else "—")
         col = CHANNEL_COLORS.get(role, "#64748b")
-        self._role_lbl.setStyleSheet(f"font-size: 10px; font-weight: 700; color: {col};")
+        self._role_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {col};")
         self.setToolTip(tip)
 
         self._overridden = overridden
@@ -176,6 +177,7 @@ class SimpleDeskTab(QWidget):
         bar.addWidget(self._ovr_count_lbl)
         bar.addWidget(btn_reset)
         bar.addWidget(self._btn_blackout)
+        self._btn_blackout.setVisible(False)  # the control bar has Blackout
         layout.addLayout(bar)
 
         # Fader Bank Card
@@ -202,7 +204,7 @@ class SimpleDeskTab(QWidget):
             "to hand control back to the video engine."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748b; font-size: 11px;")
+        hint.setStyleSheet("color: #64748b; font-size: 13px;")
         layout.addWidget(hint)
 
         self._refresh_bank()

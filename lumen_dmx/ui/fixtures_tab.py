@@ -200,7 +200,7 @@ class FixturesTab(QWidget):
         # Table
         self._table = QTableWidget(0, 9)
         self._table.setHorizontalHeaderLabels(
-            ["On", "Name", "Universe", "DMX Addr", "Profile / Channels", "Zone", "Dom #", "Mode", "Trim"]
+            ["On", "Name", "Universe", "DMX Addr", "Profile / Channels", "Zone", "Color #", "Mode", "Trim"]
         )
         self._table.setAlternatingRowColors(True)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -220,7 +220,7 @@ class FixturesTab(QWidget):
             "converted automatically to 1-indexed DMX addresses."
         )
         footer.setWordWrap(True)
-        footer.setStyleSheet("color: #64748b; font-size: 11px;")
+        footer.setStyleSheet("color: #64748b; font-size: 13px;")
         layout.addWidget(footer)
 
         self._refresh_table()
