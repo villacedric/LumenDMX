@@ -227,28 +227,35 @@ class _SlideCard(QFrame):
         dot.setStyleSheet(f"background: {group_hex}; border-radius: 4px;")
         dot.setToolTip(slide.group)
         title = QLabel(f"{index + 1}. {slide.title}")
-        title.setMinimumWidth(40)
+        title.setMinimumWidth(20)
+        title.setToolTip(slide.title)
         title.setStyleSheet("font-weight: 600; font-size: 13px;")
         foot.addWidget(dot)
         foot.addWidget(title, stretch=1)
-        chips = []
-        if draggable:  # editing details, left off the Show screen
-            if not slide.use_global_zones:
-                chips.append(("ZONES", "#fde68a", "rgba(0,0,0,110)"))
-            if not slide.use_global_analysis:
-                chips.append(("LOOK", "#67e8f9", "rgba(0,0,0,110)"))
-            duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
-            chips.append((duration, "#d8d8e8", "rgba(0,0,0,70)"))
-        if is_live:
-            chips.append(("LIVE", "#0b0b16", "#ffffff"))
-        for text, color, background in chips:
-            chip = QLabel(text)
-            chip.setFixedHeight(18)
-            chip.setStyleSheet(
+        def chip(text: str, color: str, background: str) -> QLabel:
+            label = QLabel(text)
+            label.setFixedHeight(18)
+            label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            label.setStyleSheet(
                 f"color: {color}; background: {background}; border-radius: 9px; padding: 0 7px; "
                 "font-size: 11px; font-weight: 700;"
             )
-            foot.addWidget(chip)
+            return label
+
+        if draggable:  # Design cards; the Show screen leaves editing details off
+            # Custom-setting tags sit on the picture, so the title row has room.
+            tags = QHBoxLayout(image)
+            tags.setContentsMargins(6, 6, 6, 6)
+            tags.setSpacing(4)
+            tags.addStretch(1)
+            if not slide.use_global_zones:
+                tags.addWidget(chip("ZONES", "#fde68a", "rgba(0,0,0,190)"), alignment=Qt.AlignmentFlag.AlignTop)
+            if not slide.use_global_analysis:
+                tags.addWidget(chip("LOOK", "#67e8f9", "rgba(0,0,0,190)"), alignment=Qt.AlignmentFlag.AlignTop)
+            duration = f"{slide.duration_s:.1f}s" if slide.duration_s > 0.05 else "HOLD"
+            foot.addWidget(chip(duration, "#d8d8e8", "rgba(0,0,0,70)"))
+        elif is_live:  # Design cards mark the live slide with the ring only
+            foot.addWidget(chip("LIVE", "#0b0b16", "#ffffff"))
         lay.addLayout(foot)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
