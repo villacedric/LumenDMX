@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import QApplication, QGroupBox, QLineEdit, QScrollArea
 
 from lumen_dmx.dmx_mapper import DMXMapper
@@ -30,6 +30,7 @@ from lumen_dmx.models import (
     save_app_state,
 )
 from lumen_dmx.slides import Slide, default_slides
+from lumen_dmx.ui import theme
 from lumen_dmx.ui.control_bar import ControlBar
 from lumen_dmx.ui.main_window import SHOW_PAGE, MainWindow
 from lumen_dmx.ui.output_tab import OutputTab
@@ -730,3 +731,34 @@ def test_override_panel_shows_all_channels_in_pages_of_16(window: MainWindow) ->
     assert max(panel.strips) == 512
     panel.btn_all.click()
     assert sorted(panel.strips) == patched
+
+
+def test_glass_theme_toggles_persists_and_restores_dark(qapp: QApplication, tmp_path: Path) -> None:
+    state = tmp_path / "state.json"
+    win = MainWindow(state_path=state)
+    assert not win.chk_glass.isChecked()  # dark stays the default
+    assert theme.surface("#181818") == QColor("#181818")
+
+    win.chk_glass.setChecked(True)
+    assert theme.is_glass() and win.styleSheet() == theme.GLASS_QSS
+    assert theme.surface("#181818").alpha() < 255
+    assert "rgba" in win.show_view.cards[1].styleSheet()
+    win.close()
+
+    again = MainWindow(state_path=state)
+    assert again.chk_glass.isChecked() and theme.is_glass()
+    again.chk_glass.setChecked(False)
+    assert not theme.is_glass() and again.styleSheet() == ""
+    assert "#181818" in again.show_view.cards[1].styleSheet()
+    again.close()
+
+
+def test_screens_do_not_scroll_at_laptop_size(window: MainWindow) -> None:
+    window.resize(1280, 800)
+    area = window.stack.parentWidget()
+    while not isinstance(area, QScrollArea):
+        area = area.parentWidget()
+    for page in range(window.stack.count()):
+        window.switch_page(page)
+        QApplication.processEvents()
+        assert area.verticalScrollBar().maximum() == 0, page

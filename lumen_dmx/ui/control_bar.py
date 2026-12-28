@@ -5,6 +5,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSlider
 
+from .theme import is_glass
+
 
 class ControlBar(QFrame):
     """Live show controls that stay in the same place in every mode."""
@@ -84,4 +86,7 @@ class ControlBar(QFrame):
     def set_override_count(self, count: int) -> None:
         # The count stays visible so a forgotten override is easy to spot.
         self.btn_override.setText(f"Manual Override ({count})" if count else "Manual Override")
-        self.btn_override.setStyleSheet("color: #fbbf24; border: 1px solid #f59e0b;" if count else "")
+        held = "color: #fbbf24; border: 1px solid #f59e0b;"
+        if is_glass():
+            held = "background: #f0b429; color: #1c1003; border: 1px solid #fde68a;"
+        self.btn_override.setStyleSheet(held if count else "")

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollA
 
 from ..models import Fixture
 from .simple_desk_tab import CHANNELS_PER_PAGE, _FaderStrip
+from .theme import is_glass
 
 
 class OverridePanel(QFrame):
@@ -92,7 +93,9 @@ class OverridePanel(QFrame):
         row = QHBoxLayout(body)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(16)
-        for name, channels in self._groups():
+        for index, (name, channels) in enumerate(self._groups()):
+            if index and is_glass():
+                row.addStretch(1)  # spread fixtures across the panel
             group = QVBoxLayout()
             title = QLabel(name)
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -108,7 +111,8 @@ class OverridePanel(QFrame):
                 faders.addWidget(strip)
             group.addLayout(faders)
             row.addLayout(group)
-        row.addStretch(1)
+        if not is_glass() or self.btn_all.isChecked():
+            row.addStretch(1)
         self._scroll.setWidget(body)
         first = (self.spin_page.value() - 1) * CHANNELS_PER_PAGE + 1
         self.lbl_range.setText(f"Channels {first:03d} – {first + CHANNELS_PER_PAGE - 1:03d}")
@@ -129,6 +133,9 @@ class OverridePanel(QFrame):
 
     def _on_page(self, _page: int) -> None:
         self.spin_page.clearFocus()  # so number keys go back to firing slides
+        self._rebuild()
+
+    def refresh_theme(self) -> None:
         self._rebuild()
 
     def _on_strip(self, ch: int, value: object) -> None:

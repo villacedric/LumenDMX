@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from ..engine import EngineSnapshot
 from ..slides import Slide, render_slide_thumbnail
 from .slides_tab import _SlideCard
+from .theme import is_glass, rounded
 from .widgets import FixtureSwatchMonitor
 
 
@@ -39,7 +40,11 @@ class ShowView(QWidget):
         scroll.setWidget(body)
         top.addWidget(scroll, stretch=1)
 
-        side = QVBoxLayout()
+        panel = QFrame()
+        panel.setObjectName("SidePanel")
+        side = QVBoxLayout(panel)
+        side.setContentsMargins(11, 11, 11, 11)
+        side.setSpacing(8)
         self.lbl_now = QLabel("NOW")
         self.img_now = QLabel()
         self.lbl_next = QLabel("NEXT")
@@ -49,16 +54,30 @@ class ShowView(QWidget):
             title.setFixedWidth(288)
             image.setFixedSize(288, 162)
             image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            image.setStyleSheet("background: #181818; border: 1px solid #282828; border-radius: 8px;")
+            image.setObjectName("PreviewFrame")
             side.addWidget(title)
             side.addWidget(image)
-        side.addStretch(1)
-        top.addLayout(side)
+        top.addWidget(panel, alignment=Qt.AlignmentFlag.AlignTop)
         root.addLayout(top, stretch=1)
 
         self.swatch_monitor = FixtureSwatchMonitor()
         self.swatch_monitor.setFixedHeight(110)
         root.addWidget(self.swatch_monitor)
+        self._rebuild()
+
+    @staticmethod
+    def _word(word: str) -> str:
+        return word if is_glass() else word.upper()
+
+    def _name(self, index: int) -> str:
+        title = self._slides[index].title
+        return title if is_glass() else f"{index + 1}. {title}"
+
+    @staticmethod
+    def _styled(picture: QPixmap) -> QPixmap:
+        return rounded(picture, 16) if is_glass() else picture
+
+    def refresh_theme(self) -> None:
         self._rebuild()
 
     def set_compact(self, compact: bool) -> None:
@@ -95,26 +114,25 @@ class ShowView(QWidget):
         if nxt >= len(self._slides):
             nxt = 0 if self._loop else None
         if nxt is None or not self._slides:
-            self.lbl_next.setText("NEXT · End of show")
+            self.lbl_next.setText(f"{self._word('Next')} · End of show")
             self.img_next.clear()
             return
-        self.lbl_next.setText(f"NEXT · {nxt + 1}. {self._slides[nxt].title}")
+        self.lbl_next.setText(f"{self._word('Next')} · {self._name(nxt)}")
         width, height = self._preview_size
         thumb = render_slide_thumbnail(self._slides[nxt], width=width, height=height)
-        self.img_next.setPixmap(_pixmap(thumb))
+        self.img_next.setPixmap(self._styled(_pixmap(thumb)))
 
     def update_snapshot(self, snap: EngineSnapshot) -> None:
         if snap.active_slide_index != self._live and 0 <= snap.active_slide_index < len(self._slides):
             self._live = snap.active_slide_index
             self._rebuild()
         if snap.source_mode != "slides":
-            self.lbl_now.setText("NOW · Video file")
+            self.lbl_now.setText(f"{self._word('Now')} · Video file")
         elif self._slides:
-            self.lbl_now.setText(f"NOW · {self._live + 1}. {self._slides[self._live].title}")
+            self.lbl_now.setText(f"{self._word('Now')} · {self._name(self._live)}")
         if snap.preview_rgb is not None:
-            self.img_now.setPixmap(
-                _pixmap(snap.preview_rgb).scaled(
-                    self.img_now.size(), Qt.AspectRatioMode.KeepAspectRatio
-                )
+            picture = _pixmap(snap.preview_rgb).scaled(
+                self.img_now.size(), Qt.AspectRatioMode.KeepAspectRatio
             )
+            self.img_now.setPixmap(self._styled(picture))
         self.swatch_monitor.set_swatches(snap.swatches)

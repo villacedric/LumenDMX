@@ -338,6 +338,7 @@ class ProjectConfig:
     sequence_loop: bool = True
     grand_master: float = 1.0  # 0..1 brightness ceiling applied to every fixture
     color_presets: list[str] = field(default_factory=lambda: list(DEFAULT_COLOR_PRESETS))
+    ui_theme: str = "dark"  # "dark" or "glass"
     slides: list[Any] = field(default_factory=list)  # list[Slide]
     zones: list[Zone] = field(default_factory=lambda: build_zone_preset("4-Zone Stage Wash"))
     fixtures: list[Fixture] = field(default_factory=list)
@@ -429,6 +430,7 @@ class ProjectConfig:
         return cls(
             version=str(data.get("version", SCHEMA_VERSION)),
             grand_master=grand_master,
+            ui_theme="glass" if data.get("ui_theme") == "glass" else "dark",
             color_presets=[str(c) for c in data.get("color_presets", DEFAULT_COLOR_PRESETS)][:20],
             source_mode=source_mode,
             video_path=str(data.get("video_path", "")),

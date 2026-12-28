@@ -6,12 +6,13 @@ import copy
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
     QButtonGroup,
+    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -48,6 +49,7 @@ from .override_panel import OverridePanel
 from .show_view import ShowView
 from .simple_desk_tab import SimpleDeskTab
 from .slides_tab import SlidesTab
+from .theme import GLASS_QSS, is_glass, paint_backdrop, set_glass
 from .video_tab import VideoTab
 
 
@@ -142,7 +144,7 @@ MODES: dict[str, tuple[int, ...]] = {"Show": (SHOW_PAGE,), "Design": (0, 1), "Se
 
 _TOP_NAV_QSS = """
 QFrame#TopNav { background: #000000; border: none; border-bottom: 1px solid #242424; }
-QFrame#TopNav QLabel { background: transparent; }
+QFrame#TopNav QLabel, QFrame#ModeSwitch { background: transparent; }
 QFrame#TopNav QPushButton#TopNavBtn {
     background: transparent; color: #b3b3b3; border: none; border-radius: 0;
     border-top: 3px solid transparent; border-bottom: 3px solid transparent;
@@ -152,6 +154,31 @@ QFrame#TopNav QPushButton#TopNavBtn:hover { color: #ffffff; background: #141414;
 QFrame#TopNav QPushButton#TopNavBtn:focus { background: #1f1f1f; }
 QFrame#TopNav QPushButton#TopNavBtn:checked { color: #ffffff; border-bottom-color: #1db954; }
 """
+
+
+_GLASS_NAV_QSS = """
+QFrame#TopNav { background: transparent; border: none; }
+QFrame#ModeSwitch {
+    background: rgba(255,255,255,26); border: 1px solid rgba(255,255,255,50);
+    border-top-color: rgba(255,255,255,95); border-radius: 23px;
+}
+QFrame#TopNav QPushButton#TopNavBtn {
+    border: none; border-radius: 18px; padding: 0 24px; color: #ffffff;
+    min-height: 36px; max-height: 36px; background: transparent;
+}
+QFrame#TopNav QPushButton#TopNavBtn:hover { background: rgba(255,255,255,30); }
+QFrame#TopNav QPushButton#TopNavBtn:focus { background: transparent; border: 1px solid rgba(255,255,255,90); }
+QFrame#TopNav QPushButton#TopNavBtn:checked { background: rgba(255,255,255,66); }
+QFrame#TopNav QPushButton { border-radius: 20px; min-height: 26px; padding: 6px 18px; }
+"""
+
+
+class _PageStack(QStackedWidget):
+    """Stack whose height follows the page on screen, not the tallest hidden one."""
+
+    def hasHeightForWidth(self) -> bool:
+        # QStackedLayout would report the largest height over all pages.
+        return False
 
 
 class MainWindow(QMainWindow):
@@ -188,6 +215,7 @@ class MainWindow(QMainWindow):
         self._engine = LightingEngine(self._project)
         self._mode_page = {mode: pages[0] for mode, pages in MODES.items()}
         self._show_stale = False
+        self._backdrop: QPixmap | None = None
 
         self._build_ui()
         self._wire_signals()
@@ -236,6 +264,15 @@ class MainWindow(QMainWindow):
         row.addSpacing(2)
         row.addWidget(dot)
         row.addSpacing(20)
+        self._nav_row = row
+        self._centre_index = row.count()
+        row.addStretch(0)  # stretched by the glass theme to centre the mode switch
+        switch = QFrame()
+        switch.setObjectName("ModeSwitch")
+        switch_row = self._switch_row = QHBoxLayout(switch)
+        switch_row.setContentsMargins(0, 0, 0, 0)
+        switch_row.setSpacing(2)
+        row.addWidget(switch, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
@@ -249,7 +286,7 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, m=mode: self.switch_page(self._mode_page[m]))
             self._mode_group.addButton(btn)
             self._mode_buttons[mode] = btn
-            row.addWidget(btn)
+            switch_row.addWidget(btn)
 
         row.addStretch(1)
 
@@ -267,12 +304,13 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         central = QWidget()
-        shell = QVBoxLayout(central)
+        shell = self._shell = QVBoxLayout(central)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
         # ---- Top Navigation Bar ----
-        shell.addWidget(self._build_top_nav())
+        self._top_nav = self._build_top_nav()
+        shell.addWidget(self._top_nav)
 
         # ---- Second row: screens within the current mode ----
         self._sub_nav = QFrame()
@@ -294,7 +332,7 @@ class MainWindow(QMainWindow):
         sub.addStretch(1)
         shell.addWidget(self._sub_nav)
 
-        self.stack = QStackedWidget()
+        self.stack = _PageStack()
         self.slides_tab = SlidesTab(
             self._project.slides,
             auto_advance=self._project.auto_advance,
@@ -331,7 +369,11 @@ class MainWindow(QMainWindow):
         screen = QScrollArea()
         screen.setWidgetResizable(True)
         screen.setFrameShape(QFrame.Shape.NoFrame)
-        screen.setWidget(self.stack)
+        holder = QWidget()
+        holder_layout = QVBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 0)
+        holder_layout.addWidget(self.stack)
+        screen.setWidget(holder)
         shell.addWidget(screen, stretch=1)
 
         self.override_panel = OverridePanel(self._project.fixtures, self._project.manual_overrides)
@@ -353,7 +395,56 @@ class MainWindow(QMainWindow):
             else "Ready. Click a slide or press its number to send it live. Edit in Design, patch in Setup."
         )
         status.showMessage(msg)
+        self.chk_glass = QCheckBox("Glass theme")
+        status.addPermanentWidget(self.chk_glass)
         self.setStatusBar(status)
+        self.chk_glass.setChecked(self._project.ui_theme == "glass")
+        self._apply_theme(self.chk_glass.isChecked())
+        self.chk_glass.toggled.connect(self._on_glass_toggled)
+
+    def _apply_theme(self, glass: bool) -> None:
+        set_glass(glass)
+        self.setStyleSheet(GLASS_QSS if glass else "")
+        nav_qss = _TOP_NAV_QSS + (_GLASS_NAV_QSS if glass else "")
+        self._top_nav.setStyleSheet(nav_qss)
+        self._sub_nav.setStyleSheet(nav_qss)
+        self.slides_tab.refresh_theme()
+        self.show_view.refresh_theme()
+        self.override_panel.refresh_theme()
+
+        # Glass floats the bars off the window edges and centres the mode switch.
+        self._shell.setContentsMargins(*((18, 0, 18, 0) if glass else (0, 0, 0, 0)))
+        self._shell.setSpacing(3 if glass else 0)
+        self._nav_row.setContentsMargins(*((0, 0, 0, 0) if glass else (18, 0, 18, 0)))
+        self._nav_row.setStretch(self._centre_index, 1 if glass else 0)
+        self._switch_row.setContentsMargins(*((4, 4, 4, 4) if glass else (0, 0, 0, 0)))
+        for button in self._mode_buttons.values():
+            if glass:
+                button.setMinimumHeight(36)
+                button.setMaximumHeight(36)
+            else:
+                button.setFixedHeight(55)
+        self.control_bar.btn_prev.setText("Prev" if glass else "◀ Prev")
+        self.control_bar.btn_next.setText("Next" if glass else "Next ▶")
+        self.control_bar.set_override_count(len(self._project.manual_overrides))
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        if not is_glass():
+            super().paintEvent(event)
+            return
+        # The gradients are drawn once per window size, then only copied.
+        if self._backdrop is None or self._backdrop.size() != self.size():
+            self._backdrop = QPixmap(self.size())
+            cache_painter = QPainter(self._backdrop)
+            paint_backdrop(cache_painter, self.width(), self.height())
+            cache_painter.end()
+        QPainter(self).drawPixmap(event.rect(), self._backdrop, event.rect())
+
+    def _on_glass_toggled(self, glass: bool) -> None:
+        self._project.ui_theme = "glass" if glass else "dark"
+        self._apply_theme(glass)
+        self._schedule_save()
 
     def switch_page(self, index: int) -> None:
         idx = max(0, min(self.stack.count() - 1, index))

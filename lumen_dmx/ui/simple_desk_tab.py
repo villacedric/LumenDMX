@@ -70,6 +70,12 @@ class _FaderStrip(QWidget):
         layout.addWidget(self._slider, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._ovr_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
 
+    def _show_held(self) -> None:
+        if bool(self._slider.property("held")) != self._overridden:
+            self._slider.setProperty("held", self._overridden)
+            self._slider.style().unpolish(self._slider)
+            self._slider.style().polish(self._slider)
+
     def configure(self, ch: int, role: str, tip: str, overridden: bool, override_val: int) -> None:
         self._ch = ch
         self._ch_lbl.setText(f"{ch:03d}")
@@ -82,6 +88,7 @@ class _FaderStrip(QWidget):
         self._ovr_btn.blockSignals(True)
         self._ovr_btn.setChecked(overridden)
         self._ovr_btn.blockSignals(False)
+        self._show_held()
 
         if overridden:
             self._slider.blockSignals(True)
@@ -104,6 +111,7 @@ class _FaderStrip(QWidget):
             self._ovr_btn.blockSignals(True)
             self._ovr_btn.setChecked(True)
             self._ovr_btn.blockSignals(False)
+            self._show_held()
         self._val_lbl.setText(str(val))
         self.overrideChanged.emit(self._ch, val)
 
@@ -114,6 +122,7 @@ class _FaderStrip(QWidget):
 
     def _on_override_toggled(self, checked: bool) -> None:
         self._overridden = checked
+        self._show_held()
         if checked:
             self.overrideChanged.emit(self._ch, self._slider.value())
         else:
@@ -183,9 +192,6 @@ class SimpleDeskTab(QWidget):
         # Fader Bank Card
         bank_frame = QFrame()
         bank_frame.setObjectName("DeskBank")
-        bank_frame.setStyleSheet(
-            "QFrame#DeskBank { background-color: #181818; border: 1px solid #262626; border-radius: 8px; }"
-        )
         bank_lay = QHBoxLayout(bank_frame)
         bank_lay.setContentsMargins(8, 10, 8, 10)
         bank_lay.setSpacing(4)
@@ -204,7 +210,7 @@ class SimpleDeskTab(QWidget):
             "to hand control back to the video engine."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #64748b; font-size: 13px;")
+        hint.setStyleSheet("color: #a0a0ae; font-size: 13px;")
         layout.addWidget(hint)
 
         self._refresh_bank()
