@@ -786,3 +786,21 @@ def test_glass_theme_has_no_green_accents(window: MainWindow) -> None:
         for box in window.findChildren(QCheckBox)
         if not box.testAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
     ] == []
+
+
+def test_show_screen_scales_with_the_window(window: MainWindow) -> None:
+    view = window.show_view
+    window.switch_page(SHOW_PAGE)
+    window.show()
+
+    def sizes(width: int, height: int) -> tuple[int, int, int]:
+        window.resize(width, height)
+        for _ in range(5):
+            QApplication.processEvents()
+        assert view._scroll.verticalScrollBar().maximum() == 0, (width, height)
+        return view.cards[0].width(), view.img_now.width(), view.swatch_monitor.height()
+
+    small, large = sizes(1210, 756), sizes(1680, 1020)
+    assert all(big > little for little, big in zip(small, large))
+    assert sizes(1210, 756) == small  # and they shrink again
+    window.hide()

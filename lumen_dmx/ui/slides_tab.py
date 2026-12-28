@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEvent, QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QImage, QKeyEvent, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -180,7 +180,7 @@ class _SlideCard(QFrame):
         lay.addWidget(hdr)
 
         # Thumbnail image
-        thumb_rgb = render_slide_thumbnail(slide, width=192, height=108)
+        thumb_rgb = render_slide_thumbnail(slide, width=384, height=216)
         h, w, ch = thumb_rgb.shape
         qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
         lbl_img = QLabel()
@@ -188,6 +188,7 @@ class _SlideCard(QFrame):
         lbl_img.setPixmap(QPixmap.fromImage(qimg))
         lbl_img.setScaledContents(True)
         lbl_img.setFixedHeight(96)
+        self.image = lbl_img
         lbl_img.setStyleSheet("margin: 0 6px; border-radius: 4px; background: transparent;")
         lay.addWidget(lbl_img)
 
@@ -206,17 +207,23 @@ class _SlideCard(QFrame):
         foot.addWidget(dur_lbl)
         lay.addLayout(foot)
 
+    def set_card_width(self, width: int) -> None:
+        """Scale the card and its picture together."""
+        self.setFixedWidth(width)
+        self.image.setFixedHeight(round((width - 16) * 0.54))
+
     def _build_glass_card(self, lay, index, slide, group_hex, is_live, draggable) -> None:
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
 
-        thumb_rgb = render_slide_thumbnail(slide, width=210, height=112)
+        thumb_rgb = render_slide_thumbnail(slide, width=420, height=224)  # sharp when enlarged
         h, w, ch = thumb_rgb.shape
         qimg = QImage(thumb_rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
         image = QLabel()
-        image.setPixmap(rounded(QPixmap.fromImage(qimg), 15))
+        image.setPixmap(rounded(QPixmap.fromImage(qimg), 30))
         image.setScaledContents(True)
         image.setFixedHeight(104)
+        self.image = image
         lay.addWidget(image)
 
         foot = QHBoxLayout()
@@ -475,6 +482,7 @@ class SlidesTab(QWidget):
         self._grid_scroll.setObjectName("SlideGrid")
         self._grid_container = QWidget()
         self._grid_container.setObjectName("SlideGridBody")
+        self._grid_scroll.viewport().installEventFilter(self)
         self._grid = QGridLayout(self._grid_container)
         self._grid.setContentsMargins(12, 12, 12, 12)
         self._grid.setSpacing(12)
@@ -766,11 +774,28 @@ class SlidesTab(QWidget):
                 w.deleteLater()
         self._cards.clear()
 
-        cols = 3
+        cols, width = self._grid_shape()
         for idx in range(len(self._slides)):
             card = self._make_card(idx)
+            card.set_card_width(width)
             self._cards.append(card)
             self._grid.addWidget(card, idx // cols, idx % cols)
+
+    def _grid_shape(self) -> tuple[int, int]:
+        """Columns and card width that fill the grid at its present size."""
+        room = self._grid_scroll.viewport().width() - 24
+        spacing = max(0, self._grid.horizontalSpacing())
+        cols = max(3, room // 290)
+        width = (room - spacing * (cols - 1)) // cols
+        return cols, max(168, min(360, width))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._grid_scroll.viewport() and event.type() == QEvent.Type.Resize and self._cards:
+            cols, width = self._grid_shape()
+            for idx, card in enumerate(self._cards):
+                card.set_card_width(width)
+                self._grid.addWidget(card, idx // cols, idx % cols)
+        return super().eventFilter(watched, event)
 
     def _make_card(self, index: int) -> _SlideCard:
         card = _SlideCard(
@@ -793,6 +818,7 @@ class SlidesTab(QWidget):
         old.setParent(None)
         old.deleteLater()
         self._cards[index] = self._make_card(index)
+        self._cards[index].set_card_width(self._grid_shape()[1])
         self._grid.addWidget(self._cards[index], row, col)
 
     def _on_card_clicked(self, index: int) -> None:

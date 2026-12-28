@@ -398,6 +398,7 @@ class MainWindow(QMainWindow):
         self.chk_glass = QCheckBox("Glass theme")
         status.addPermanentWidget(self.chk_glass)
         self.setStatusBar(status)
+        status.setContentsMargins(8, 0, 14, 2)  # clear of rounded window corners
         # macOS otherwise lays styled checkboxes out narrower than they are drawn,
         # so one label runs into the next control.
         for check in self.findChildren(QCheckBox):
@@ -434,6 +435,11 @@ class MainWindow(QMainWindow):
         self.control_bar.btn_next.setText("Next" if glass else "Next ▶")
         self.control_bar.set_override_count(len(self._project.manual_overrides))
         self.update()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Taller windows get longer faders.
+        self.override_panel.setFixedHeight(max(270, min(380, int(self.height() * 0.34))))
 
     def paintEvent(self, event) -> None:
         if not is_glass():

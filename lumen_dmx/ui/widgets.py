@@ -496,7 +496,8 @@ class FixtureSwatchMonitor(QWidget):
         pad = 8.0
         gap = 14.0 if is_glass() else 8.0
         avail_w = max(40.0, float(self.width()) - pad * 2.0 - gap * (n - 1))
-        card_w = min(172.0, max(54.0, avail_w / n))
+        scale = max(1.0, min(1.7, self.height() / 110.0))  # bigger tiles on bigger screens
+        card_w = min(172.0 * scale, max(54.0, avail_w / n))
         card_h = float(self.height()) - pad * 2.0
         start_x = pad + max(0.0, (avail_w - card_w * n) * 0.5)
 
