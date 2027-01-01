@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QCheckBox, QGroupBox, QLineEdit, QScrollArea, QWidget
 
@@ -919,3 +919,48 @@ def test_lighting_loop_survives_errors(monkeypatch: pytest.MonkeyPatch) -> None:
             _wait_for(lambda: not engine.get_snapshot().engine_error)
     finally:
         engine.stop()
+
+
+def test_slide_hotkeys(window: MainWindow) -> None:
+    tab = window.slides_tab
+
+    def assign(index: int, key: str) -> None:
+        tab._on_card_clicked(index)
+        tab._ed_hotkey.setKeySequence(QKeySequence(key))
+
+    def press(key: Qt.Key, mods=Qt.KeyboardModifier.NoModifier) -> int:
+        QTest.keyClick(window, key, mods)
+        QApplication.processEvents()
+        return window._engine._active_slide_index
+
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    window.switch_page(0)
+
+    assign(2, "C")
+    assign(3, "Shift+V")
+    window._fire_slide(0)
+    window.setFocus()
+    assert press(Qt.Key.Key_C) == 2
+    assert press(Qt.Key.Key_V, Qt.KeyboardModifier.ShiftModifier) == 3
+    assert press(Qt.Key.Key_2) == 1  # unclaimed digits still go by position
+
+    assign(4, "2")  # a claimed digit wins over the position
+    window.setFocus()
+    press(Qt.Key.Key_1)
+    assert press(Qt.Key.Key_2) == 4
+
+    assign(5, "C")  # a key moves rather than firing two slides
+    assert [s.hotkey for s in tab.current_slides()][2:6] == ["", "Shift+V", "2", "C"]
+    assign(5, "Space")  # used by the app
+    assert tab.current_slides()[5].hotkey == "C"
+
+    assert tab.current_slides()[5].clone().hotkey == ""
+    tab.move_slide_to(5, 0)  # the key follows its slide
+    window.setFocus()
+    assert press(Qt.Key.Key_C) == 0
+
+    saved = ProjectConfig.from_dict(window._collect_project().to_dict())
+    assert saved.slides[0].hotkey == "C"
+    window.hide()

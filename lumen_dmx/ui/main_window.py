@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -191,6 +192,7 @@ class MainWindow(QMainWindow):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._hotkeys: dict[str, QShortcut] = {}
         self.setWindowTitle("LumenDMX")
         self.resize(1320, 840)
         self.setMinimumSize(1020, 680)
@@ -494,6 +496,7 @@ class MainWindow(QMainWindow):
         # Slides tab
         self.slides_tab.slidesChanged.connect(self._on_slides_changed)
         self.slides_tab.slideTriggered.connect(self._on_slide_triggered)
+        self.slides_tab.hotkeyNotice.connect(lambda text: self.statusBar().showMessage(text))
         self.slides_tab.slideOrderChanged.connect(self._on_slide_order_changed)
         self.slides_tab.presetsChanged.connect(self._on_presets_changed)
         self.show_view.slideTriggered.connect(self._fire_slide)
@@ -542,7 +545,28 @@ class MainWindow(QMainWindow):
 
     def _is_typing(self) -> bool:
         focus = self.focusWidget()
-        return isinstance(focus, (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox))
+        return isinstance(focus, (QLineEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox, QKeySequenceEdit))
+
+    def _sync_hotkeys(self) -> None:
+        """Listen for the keys assigned to slides. Digits are always listened for."""
+        wanted = {s.hotkey for s in self._project.slides if s.hotkey and s.hotkey not in "0123456789"}
+        for key in set(self._hotkeys) - wanted:
+            shortcut = self._hotkeys.pop(key)
+            shortcut.setEnabled(False)
+            shortcut.deleteLater()
+        for key in wanted - set(self._hotkeys):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(lambda k=key: self._on_slide_key(k))
+            self._hotkeys[key] = shortcut
+
+    def _on_slide_key(self, key: str, default_index: int = -1) -> None:
+        if self._is_typing():
+            return
+        for index, slide in enumerate(self._project.slides):
+            if slide.hotkey == key:
+                self._fire_slide(index)
+                return
+        self._fire_slide(default_index)
 
     def _fire_slide(self, index: int) -> None:
         if 0 <= index < len(self._project.slides):
@@ -572,6 +596,7 @@ class MainWindow(QMainWindow):
     def _mark_show_stale(self) -> None:
         # Rebuilt only when visible, so editing stays quick.
         self._show_stale = True
+        self._sync_hotkeys()
         if self.stack.currentIndex() == SHOW_PAGE:
             self._refresh_show_view()
 
@@ -643,10 +668,12 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_M), self).activated.connect(
             lambda: None if self._is_typing() else self.control_bar.btn_override.toggle()
         )
-        for digit in range(10):  # 1-9 fire slides 1-9, 0 fires slide 10
+        # 1-9 fire slides 1-9 and 0 fires slide 10, unless a slide claims the digit.
+        for digit in range(10):
             QShortcut(QKeySequence(str(digit)), self).activated.connect(
-                lambda n=(digit - 1) % 10: None if self._is_typing() else self._fire_slide(n)
+                lambda d=str(digit), n=(digit - 1) % 10: self._on_slide_key(d, n)
             )
+        self._sync_hotkeys()
         QShortcut(QKeySequence("Ctrl+B"), self).activated.connect(
             lambda: self._btn_blackout.toggle()
         )
