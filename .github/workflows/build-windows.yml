@@ -1,0 +1,81 @@
+name: Build Windows App (.exe)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build LumenDMX.exe (x86_64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pillow
+
+      - name: Generate bundled demo video
+        shell: bash
+        run: |
+          if [ ! -f test_visuals.mp4 ]; then
+            python scripts/generate_test_video.py --output test_visuals.mp4 --duration 10 --fps 30
+          fi
+
+      - name: Build Windows .ico app icon
+        run: python -c "from PIL import Image; Image.open('assets/lumen_dmx_icon.png').save('assets/LumenDMX.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -v
+
+      - name: Package LumenDMX.exe with PyInstaller
+        run: pyinstaller --noconfirm --clean LumenDMX.spec
+
+      - name: Check that the exe starts
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath dist\LumenDMX.exe -PassThru
+          Start-Sleep -Seconds 30
+          $window = Get-Process -Name LumenDMX -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowTitle -like "*LumenDMX*" }
+          if (-not $window) {
+            Get-Process -Name LumenDMX -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle
+            throw "LumenDMX.exe did not open its window"
+          }
+          "Opened: $($window.MainWindowTitle)"
+          Stop-Process -Name LumenDMX -Force
+
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumenDMX-Windows-x86_64
+          path: dist/LumenDMX.exe
+
+      - name: Publish exe to GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.4.0
+          FILE: LumenDMX-Windows-x86_64.exe
+        run: |
+          cp dist/LumenDMX.exe "$FILE"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "LumenDMX $TAG" --latest || true
+          fi
+          gh release upload "$TAG" "$FILE" --clobber
