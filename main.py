@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point for the LumenDMX desktop application."""
+"""Entry point for the Light Slide desktop application."""
 
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ from lumen_dmx.ui.theme import DARK_CONSOLE_QSS
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="LumenDMX — Video to DMX Lighting")
+    parser = argparse.ArgumentParser(description="Light Slide — Video to DMX Lighting")
     parser.add_argument("--video", "-v", default="", help="Optional path to a video file to load on startup")
     # Use parse_known_args() so macOS Finder launch flags (e.g. -psn_0_*) never crash the app.
     args, _ = parser.parse_known_args()
 
     app = QApplication(sys.argv)
-    app.setApplicationName("LumenDMX")
-    app.setOrganizationName("LumenDMX")
+    app.setApplicationName("Light Slide")
+    app.setOrganizationName("Light Slide")
     app.setStyleSheet(DARK_CONSOLE_QSS)
 
     icon_file = resource_path("assets/lumen_dmx_icon.png")

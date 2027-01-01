@@ -2,7 +2,7 @@ name: Build Windows App (.exe)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/rename-light-slide]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build LumenDMX.exe (x86_64)
+    name: Build Light Slide.exe (x86_64)
     runs-on: windows-latest
 
     steps:
@@ -43,28 +43,28 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -v
 
-      - name: Package LumenDMX.exe with PyInstaller
+      - name: Package Light Slide.exe with PyInstaller
         run: pyinstaller --noconfirm --clean LumenDMX.spec
 
       - name: Check that the exe starts
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath dist\LumenDMX.exe -PassThru
+          $app = Start-Process -FilePath "dist\Light Slide.exe" -PassThru
           Start-Sleep -Seconds 30
-          $window = Get-Process -Name LumenDMX -ErrorAction SilentlyContinue |
-            Where-Object { $_.MainWindowTitle -like "*LumenDMX*" }
+          $window = Get-Process -Name "Light Slide" -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowTitle -like "*Light Slide*" }
           if (-not $window) {
-            Get-Process -Name LumenDMX -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle
-            throw "LumenDMX.exe did not open its window"
+            Get-Process -Name "Light Slide" -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle
+            throw "Light Slide.exe did not open its window"
           }
           "Opened: $($window.MainWindowTitle)"
-          Stop-Process -Name LumenDMX -Force
+          Stop-Process -Name "Light Slide" -Force
 
       - name: Upload exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LumenDMX-Windows-x86_64
-          path: dist/LumenDMX.exe
+          name: LightSlide-Windows-x86_64
+          path: dist/Light Slide.exe
 
       - name: Publish exe to GitHub Release
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
@@ -72,10 +72,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v0.4.0
-          FILE: LumenDMX-Windows-x86_64.exe
+          FILE: LightSlide-Windows-x86_64.exe
         run: |
-          cp dist/LumenDMX.exe "$FILE"
+          cp "dist/Light Slide.exe" "$FILE"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "LumenDMX $TAG" --latest || true
+            gh release create "$TAG" --title "Light Slide $TAG" --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber

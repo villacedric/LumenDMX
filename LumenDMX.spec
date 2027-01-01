@@ -47,7 +47,7 @@ ico_path = root / "assets" / "LumenDMX.ico"
 if sys.platform == "win32" and ico_path.exists():
     icon_file = str(ico_path)
 
-# Windows gets a single self-contained LumenDMX.exe; macOS and Linux get a folder.
+# Windows gets a single self-contained "Light Slide.exe"; macOS and Linux get a folder.
 onefile = sys.platform == "win32"
 
 a = Analysis(
@@ -74,7 +74,7 @@ exe = EXE(
     *((a.binaries, a.zipfiles, a.datas) if onefile else ()),
     [],
     exclude_binaries=not onefile,
-    name="LumenDMX",
+    name="Light Slide",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -97,18 +97,18 @@ if not onefile:
         strip=False,
         upx=False,
         upx_exclude=[],
-        name="LumenDMX",
+        name="Light Slide",
     )
 
 if sys.platform == "darwin":
     app = BUNDLE(
         coll,
-        name="LumenDMX.app",
+        name="Light Slide.app",
         icon=icon_file,
         bundle_identifier="com.lumendmx.console",
         info_plist={
-            "CFBundleName": "LumenDMX",
-            "CFBundleDisplayName": "LumenDMX",
+            "CFBundleName": "Light Slide",
+            "CFBundleDisplayName": "Light Slide",
             "CFBundleShortVersionString": "0.4.0",
             "CFBundleVersion": "0.4.0",
             "NSHighResolutionCapable": True,

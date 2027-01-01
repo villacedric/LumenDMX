@@ -2,7 +2,7 @@ name: Build macOS App (.dmg)
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/rename-light-slide]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build LumenDMX.app (${{ matrix.label }})
+    name: Build Light Slide.app (${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.experimental }}
     strategy:
@@ -60,25 +60,25 @@ jobs:
       - name: Run unit tests
         run: python3 -m pytest -v
 
-      - name: Package LumenDMX.app with PyInstaller
+      - name: Package Light Slide.app with PyInstaller
         run: pyinstaller --noconfirm --clean LumenDMX.spec
 
       - name: Ad-hoc sign app bundle
-        run: codesign --force --deep --sign - dist/LumenDMX.app
+        run: codesign --force --deep --sign - "dist/Light Slide.app"
 
       - name: Create drag-to-Applications DMG
         run: |
           rm -rf dmg_stage
           mkdir -p dmg_stage
-          ditto dist/LumenDMX.app dmg_stage/LumenDMX.app
+          ditto "dist/Light Slide.app" "dmg_stage/Light Slide.app"
           ln -s /Applications dmg_stage/Applications
           for attempt in 1 2 3 4 5; do
             echo "hdiutil attempt $attempt..."
-            if hdiutil create -volname "LumenDMX" \
+            if hdiutil create -volname "Light Slide" \
               -srcfolder dmg_stage \
               -ov -format UDZO \
               -fs HFS+ \
-              "LumenDMX-${{ matrix.label }}.dmg"; then
+              "LightSlide-${{ matrix.label }}.dmg"; then
               break
             fi
             if [ "$attempt" -eq 5 ]; then
@@ -91,18 +91,19 @@ jobs:
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LumenDMX-${{ matrix.label }}
-          path: LumenDMX-${{ matrix.label }}.dmg
+          name: LightSlide-${{ matrix.label }}
+          path: LightSlide-${{ matrix.label }}.dmg
 
       - name: Publish DMG to GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v0.4.0
-          FILE: LumenDMX-${{ matrix.label }}.dmg
+          FILE: LightSlide-${{ matrix.label }}.dmg
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "LumenDMX $TAG — Direct libusb / Lixada uDMX Support" \
-              --notes "Added native libusb support (with bundled libusb-1.0) for Lixada & Anyma uDMX (16C0:05DC) USB-DMX adapters directly inside LumenDMX — no QLC+ or Homebrew required." \
+            gh release create "$TAG" --title "Light Slide $TAG — Direct libusb / Lixada uDMX Support" \
+              --notes "Added native libusb support (with bundled libusb-1.0) for Lixada & Anyma uDMX (16C0:05DC) USB-DMX adapters directly inside Light Slide — no QLC+ or Homebrew required." \
               --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber

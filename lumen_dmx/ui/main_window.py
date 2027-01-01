@@ -183,7 +183,7 @@ class _PageStack(QStackedWidget):
 
 
 class MainWindow(QMainWindow):
-    """Top-level minimalist Spotify-inspired LumenDMX desktop console."""
+    """Top-level minimalist Spotify-inspired Light Slide desktop console."""
 
     def __init__(
         self,
@@ -193,7 +193,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._hotkeys: dict[str, QShortcut] = {}
-        self.setWindowTitle("LumenDMX")
+        self.setWindowTitle("Light Slide")
         self.resize(1320, 840)
         self.setMinimumSize(1020, 680)
         icon_file = resource_path("assets/lumen_dmx_icon.png")
@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(18, 0, 18, 0)
         row.setSpacing(2)
 
-        brand = QLabel("LumenDMX")
+        brand = QLabel("Light Slide")
         brand.setObjectName("AppBrand")
         brand.setToolTip("Slides to DMX")
         dot = QLabel("●")
@@ -1113,9 +1113,9 @@ class MainWindow(QMainWindow):
         default_file = str(slides_dir() / "show.slides.json")
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Save LumenDMX Slides",
+            "Save Slide Deck",
             default_file,
-            "LumenDMX Slides (*.slides.json *.json);;All Files (*)",
+            "Light Slide deck (*.slides.json *.json);;All Files (*)",
         )
         if not path:
             return
@@ -1131,9 +1131,9 @@ class MainWindow(QMainWindow):
             start_dir = presets_dir()
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Load LumenDMX Slides",
+            "Load Slide Deck",
             str(start_dir),
-            "LumenDMX Slides (*.slides.json *.json);;All Files (*)",
+            "Light Slide deck (*.slides.json *.json);;All Files (*)",
         )
         if not path:
             return
