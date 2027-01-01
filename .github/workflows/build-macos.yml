@@ -58,6 +58,9 @@ jobs:
           rm -rf LumenDMX.iconset
 
       - name: Run unit tests
+        env:
+          # The runner's screen is too small for the layout tests, which resize the window.
+          QT_QPA_PLATFORM: offscreen
         run: python3 -m pytest -v
 
       - name: Package Light Slide.app with PyInstaller
