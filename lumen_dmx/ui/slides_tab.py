@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QEvent, QEvent, QMimeData, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDrag, QImage, QKeyEvent, QMouseEvent, QPixmap
+from PySide6.QtGui import QColor, QDrag, QImage, QKeyEvent, QMouseEvent, QPixmap, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QApplication,
     QHBoxLayout,
+    QKeySequenceEdit,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -83,6 +84,18 @@ class _ColorButton(QPushButton):
             self._hex = chosen.name()
             self._apply_style()
             self.colorChanged.emit(self._hex)
+
+
+# Keys the app already uses, so a slide can't take them.
+RESERVED_KEYS = frozenset({
+    "Space", "Left", "Right", "Up", "Down", "Return", "Enter", "Tab", "Backtab", "Esc",
+    "Backspace", "Del", "M", "Ctrl+B", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y",
+})
+
+
+def _key_name(hotkey: str) -> str:
+    """The hotkey as this computer writes it (Ctrl shows as the Command sign on macOS)."""
+    return QKeySequence(hotkey).toString(QKeySequence.SequenceFormat.NativeText)
 
 
 class _SlideCard(QFrame):
@@ -155,6 +168,14 @@ class _SlideCard(QFrame):
         lbl_grp = QLabel(f"{index + 1} · {slide.group.upper()}")
         lbl_grp.setStyleSheet("background: transparent; color: #000000; font-size: 11px; font-weight: 800;")
         hl.addWidget(lbl_grp)
+        if slide.hotkey:
+            key_chip = QLabel(_key_name(slide.hotkey))
+            key_chip.setObjectName("HotkeyChip")
+            key_chip.setStyleSheet(
+                "background: #ffffff; color: #000000; border-radius: 3px; padding: 0px 5px; "
+                "font-size: 11px; font-weight: 800;"
+            )
+            hl.addWidget(key_chip)
         hl.addStretch(1)
         if not slide.use_global_zones:
             cz_chip = QLabel("CUSTOM ZONES")
@@ -249,6 +270,10 @@ class _SlideCard(QFrame):
             )
             return label
 
+        if slide.hotkey:
+            key_chip = chip(_key_name(slide.hotkey), "#ffffff", "rgba(255,255,255,45)")
+            key_chip.setObjectName("HotkeyChip")
+            foot.addWidget(key_chip)
         if draggable:  # Design cards; the Show screen leaves editing details off
             # Custom-setting tags sit on the picture, so the title row has room.
             tags = QHBoxLayout(image)
@@ -373,6 +398,7 @@ class SlidesTab(QWidget):
 
     slidesChanged = Signal(list)  # list[Slide]
     slideTriggered = Signal(int)  # Jump live output to slide index
+    hotkeyNotice = Signal(str)  # For the status bar
     prevRequested = Signal()
     nextRequested = Signal()
     playToggled = Signal()
@@ -605,10 +631,17 @@ class SlidesTab(QWidget):
         mr.addWidget(self._ed_media_lbl, stretch=1)
         mr.addWidget(btn_pick_media)
 
+        self._ed_hotkey = QKeySequenceEdit()
+        self._ed_hotkey.setMaximumSequenceLength(1)
+        self._ed_hotkey.setClearButtonEnabled(True)
+        self._ed_hotkey.setToolTip("Click here, then press the key that should put this slide live")
+        self._ed_hotkey.keySequenceChanged.connect(self._on_hotkey_edited)
+
         form.addRow("Title:", self._ed_title)
         form.addRow("Cue Group:", self._ed_group)
         form.addRow("Visual Style:", self._ed_kind)
         form.addRow("Media File:", self._media_row)
+        form.addRow("Hotkey:", self._ed_hotkey)
         cue_lay = self._ed_sections["cue"].body_layout
         cue_lay.addLayout(form)
         tip = QLabel("Tip: Click any slide to fire it live with a smooth crossfade. Use ← / → arrow keys during shows.")
@@ -841,6 +874,7 @@ class SlidesTab(QWidget):
         self._loading_editor = True
         try:
             self._ed_title.setText(s.title)
+            self._ed_hotkey.setKeySequence(QKeySequence(s.hotkey))
             gidx = self._ed_group.findText(s.group)
             self._ed_group.setCurrentIndex(max(0, gidx))
             kidx = self._ed_kind.findData(s.kind)
@@ -863,6 +897,31 @@ class SlidesTab(QWidget):
             self._sync_static_ui(s)
         finally:
             self._loading_editor = False
+
+    def _on_hotkey_edited(self, sequence: QKeySequence) -> None:
+        if self._loading_editor or not (0 <= self._selected_idx < len(self._slides)):
+            return
+        slide = self._slides[self._selected_idx]
+        key = sequence.toString(QKeySequence.SequenceFormat.PortableText)
+        if key == slide.hotkey:
+            return
+        if key in RESERVED_KEYS:
+            self.hotkeyNotice.emit(f"{_key_name(key)} is already used by the app. Pick another key.")
+            self._loading_editor = True
+            self._ed_hotkey.setKeySequence(QKeySequence(slide.hotkey))
+            self._loading_editor = False
+            return
+        notice = f"{_key_name(key)} now fires '{slide.title}'." if key else "Hotkey removed."
+        for other in self._slides:
+            if key and other is not slide and other.hotkey == key:
+                other.hotkey = ""
+                notice = f"{_key_name(key)} moved from '{other.title}' to '{slide.title}'."
+        slide.hotkey = key
+        if key:
+            self._ed_hotkey.clearFocus()  # so the next press fires the slide
+        self._rebuild_grid()
+        self.slidesChanged.emit(self.current_slides())
+        self.hotkeyNotice.emit(notice)
 
     # ------------------------------------------------------------------
     # Static Slide Fixture Colors

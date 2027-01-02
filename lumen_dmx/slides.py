@@ -93,6 +93,8 @@ class Slide:
     custom_analysis: LookSettings | None = None
     # "static" slides only: fixture ID -> '#RRGGBB'. Fixtures not listed stay off.
     fixture_colors: dict[str, str] = field(default_factory=dict)
+    # Key that puts this slide live, e.g. "C" or "Shift+C"; empty for none.
+    hotkey: str = ""
 
     def copy(self) -> "Slide":
         """Return a deep copy preserving the same slide ID."""
@@ -116,6 +118,7 @@ class Slide:
             use_global_analysis=self.use_global_analysis,
             custom_analysis=copy.deepcopy(self.custom_analysis) if self.custom_analysis is not None else None,
             fixture_colors=dict(self.fixture_colors),
+            hotkey=self.hotkey,
         )
 
     def clone(self) -> "Slide":
@@ -123,6 +126,7 @@ class Slide:
         cloned = self.copy()
         cloned.id = make_id("slide")
         cloned.title = f"{self.title} Copy"
+        cloned.hotkey = ""  # a key fires one slide only
         return cloned
 
 

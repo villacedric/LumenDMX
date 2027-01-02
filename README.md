@@ -1,8 +1,8 @@
-# LumenDMX
+# Light Slide
 
 A cross-platform **Python + PySide6** desktop lighting controller inspired by **QLC+** that analyzes video files in real time and translates them into expressive live **DMX512** lighting.
 
-Instead of rigid 1:1 pixel mapping, LumenDMX summarizes frames into soft feathered sampling zones, dominant color palettes, and luminance/motion energy envelopes — then glides fixtures smoothly using asymmetric exponential smoothing, gamma curves, Kelvin color-temperature balance, and RGBW/RGBA white & amber channel extraction.
+Instead of rigid 1:1 pixel mapping, Light Slide summarizes frames into soft feathered sampling zones, dominant color palettes, and luminance/motion energy envelopes — then glides fixtures smoothly using asymmetric exponential smoothing, gamma curves, Kelvin color-temperature balance, and RGBW/RGBA white & amber channel extraction.
 
 ---
 
@@ -67,13 +67,13 @@ lumen_dmx/
 
 ## Standalone Mac App (No Terminal Required)
 
-A PyInstaller spec ([`LumenDMX.spec`](LumenDMX.spec)) and GitHub Actions workflow ([`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml)) are included to build a self-contained **`LumenDMX.app`** inside a drag-to-Applications **`.dmg`**:
+A PyInstaller spec ([`LumenDMX.spec`](LumenDMX.spec)) and GitHub Actions workflow ([`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml)) are included to build a self-contained **`Light Slide.app`** inside a drag-to-Applications **`.dmg`**:
 
-1. Push this folder to GitHub (GitHub Actions automatically builds `LumenDMX-AppleSilicon-arm64.dmg` on a macOS runner).
+1. Push this folder to GitHub (GitHub Actions automatically builds `LightSlide-AppleSilicon-arm64.dmg` on a macOS runner).
 2. Open the **Actions** tab → click the finished workflow → download the `.dmg` artifact.
-3. Open the `.dmg`, drag **LumenDMX** into **Applications**, then **Right-Click → Open** the first time (macOS Gatekeeper confirmation for unsigned/ad-hoc apps).
+3. Open the `.dmg`, drag **Light Slide** into **Applications**, then **Right-Click → Open** the first time (macOS Gatekeeper confirmation for unsigned/ad-hoc apps).
 
-After that, just double-click **LumenDMX** from Applications or Launchpad — no Terminal, Python, or `pip` needed. Presets and generated demo videos are saved safely in `~/Documents/LumenDMX/`.
+After that, just double-click **Light Slide** from Applications or Launchpad — no Terminal, Python, or `pip` needed. Presets and generated demo videos are saved safely in `~/Documents/Light Slide/`.
 
 ---
 
@@ -110,14 +110,14 @@ pytest -v
    ```bash
    qlcplus --web
    ```
-2. In LumenDMX, open **Output / USB-DMX**, select **QLC+ WebSocket Bridge**, confirm `ws://localhost:9999/qlcplusWS`, and click **Apply & Connect**.
+2. In Light Slide, open **Output / USB-DMX**, select **QLC+ WebSocket Bridge**, confirm `ws://localhost:9999/qlcplusWS`, and click **Apply & Connect**.
 3. Optionally, open **Fixtures / Patch → Import QLC+ .qxw...** to pull your existing fixture addresses straight from your QLC+ workspace.
 
 ---
 
 ## OS-Specific USB / FTDI Driver Notes
 
-> **Important:** Only one application can hold a USB serial DMX port at a time. Close QLC+ or serial monitors before connecting directly in LumenDMX.
+> **Important:** Only one application can hold a USB serial DMX port at a time. Close QLC+ or serial monitors before connecting directly in Light Slide.
 
 ### Linux
 1. Add your user to the `dialout` group (or `uucp` on Arch) so you can open `/dev/ttyUSB*` without `sudo`:
@@ -133,6 +133,11 @@ pytest -v
 3. If ModemManager probes new serial ports and stalls Open DMX briefly, blacklist FTDI `0403:6001` or stop ModemManager.
 
 ### Windows
+A ready-made `LightSlide-Windows-x86_64.exe` is attached to the GitHub release; no Python is needed. It is not code-signed, so if SmartScreen warns you, choose **More info → Run anyway**.
+
+For a **uDMX / Lixada** adapter (16C0:05DC), Windows also needs the WinUSB driver: run [Zadig](https://zadig.akeo.ie/), pick the uDMX device and install **WinUSB**.
+
+For **FTDI** adapters (Open DMX, DMX USB Pro):
 1. Install the official **FTDI VCP (Virtual COM Port)** driver from FTDI's website (not the Zadig WinUSB driver — `pyserial` needs a `COMx` virtual serial port).
 2. In **Device Manager → Ports (COM & LPT)**, note the assigned port (e.g., `COM3`).
 3. For **Open DMX USB**, open *Port Settings → Advanced* and set **Latency Timer** to `1 ms` for smoother fades.

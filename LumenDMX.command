@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click launcher for macOS (sets up Python environment once, then opens LumenDMX).
+# Double-click launcher for macOS (sets up Python environment once, then opens Light Slide).
 # Tip: On first double-click, macOS may ask for confirmation — Right-Click -> Open.
 
 set -e
@@ -15,7 +15,7 @@ else
 fi
 
 if [ ! -d ".venv" ]; then
-    echo "Setting up LumenDMX for first-time use (this takes about a minute)..."
+    echo "Setting up Light Slide for first-time use (this takes about a minute)..."
     "$PY" -m venv .venv
     .venv/bin/pip install --upgrade pip >/dev/null
     .venv/bin/pip install -r requirements.txt

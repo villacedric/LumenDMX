@@ -249,6 +249,7 @@ def _deserialize_slide(raw: dict[str, Any]) -> Any:
     s_fields["fixture_colors"] = (
         {str(k): str(v) for k, v in raw_fc.items()} if isinstance(raw_fc, dict) else {}
     )
+    s_fields["hotkey"] = str(raw.get("hotkey") or "")
     s_fields["show_text"] = bool(raw.get("show_text", False))
     s_fields["use_global_zones"] = bool(raw.get("use_global_zones", True))
     s_fields["custom_zones"] = _deserialize_zone_list(raw.get("custom_zones"))

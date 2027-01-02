@@ -43,6 +43,12 @@ hiddenimports = [
 
 icns_path = root / "assets" / "LumenDMX.icns"
 icon_file = str(icns_path) if (sys.platform == "darwin" and icns_path.exists()) else None
+ico_path = root / "assets" / "LumenDMX.ico"
+if sys.platform == "win32" and ico_path.exists():
+    icon_file = str(ico_path)
+
+# Windows gets a single self-contained "Light Slide.exe"; macOS and Linux get a folder.
+onefile = sys.platform == "win32"
 
 a = Analysis(
     [str(root / "main.py")],
@@ -65,9 +71,10 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
+    *((a.binaries, a.zipfiles, a.datas) if onefile else ()),
     [],
-    exclude_binaries=True,
-    name="LumenDMX",
+    exclude_binaries=not onefile,
+    name="Light Slide",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -81,26 +88,27 @@ exe = EXE(
     icon=icon_file,
 )
 
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    name="LumenDMX",
-)
+if not onefile:
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="Light Slide",
+    )
 
 if sys.platform == "darwin":
     app = BUNDLE(
         coll,
-        name="LumenDMX.app",
+        name="Light Slide.app",
         icon=icon_file,
         bundle_identifier="com.lumendmx.console",
         info_plist={
-            "CFBundleName": "LumenDMX",
-            "CFBundleDisplayName": "LumenDMX",
+            "CFBundleName": "Light Slide",
+            "CFBundleDisplayName": "Light Slide",
             "CFBundleShortVersionString": "0.4.0",
             "CFBundleVersion": "0.4.0",
             "NSHighResolutionCapable": True,

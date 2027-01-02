@@ -27,7 +27,7 @@ def build_sacn_packet(
     universe: int = 1,
     sequence: int = 0,
     cid: bytes | None = None,
-    source_name: str = "LumenDMX",
+    source_name: str = "Light Slide",
     priority: int = 100,
 ) -> bytes:
     """Serialize an ANSI E1.31 (sACN) DMX Data Packet (638 bytes total)."""
