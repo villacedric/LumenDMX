@@ -71,11 +71,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.4.0
+          TAG: v0.5.0
           FILE: LightSlide-Windows-x86_64.exe
         run: |
           cp "dist/Light Slide.exe" "$FILE"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Light Slide $TAG" --latest || true
+            gh release create "$TAG" --title "Light Slide $TAG" --notes-file .github/release-notes.md --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber

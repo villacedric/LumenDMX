@@ -101,12 +101,11 @@ jobs:
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.4.0
+          TAG: v0.5.0
           FILE: LightSlide-${{ matrix.label }}.dmg
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Light Slide $TAG — Direct libusb / Lixada uDMX Support" \
-              --notes "Added native libusb support (with bundled libusb-1.0) for Lixada & Anyma uDMX (16C0:05DC) USB-DMX adapters directly inside Light Slide — no QLC+ or Homebrew required." \
-              --latest || true
+            gh release create "$TAG" --title "Light Slide $TAG" \
+              --notes-file .github/release-notes.md --latest || true
           fi
           gh release upload "$TAG" "$FILE" --clobber
