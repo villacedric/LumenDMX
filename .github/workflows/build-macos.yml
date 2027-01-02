@@ -2,7 +2,7 @@ name: Build macOS App (.dmg)
 
 on:
   push:
-    branches: [main, claude/rename-light-slide]
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
