@@ -109,8 +109,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Light Slide",
             "CFBundleDisplayName": "Light Slide",
-            "CFBundleShortVersionString": "0.4.0",
-            "CFBundleVersion": "0.4.0",
+            "CFBundleShortVersionString": "0.5.0",
+            "CFBundleVersion": "0.5.0",
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.video",
             "CFBundleDocumentTypes": [
